@@ -57,9 +57,9 @@ to choose from.  I only looked at a billion or so.
 
   @brief lookup() -- hash a variable-length key into a 32-bit value
 
-  @param k     the key (the unaligned variable-length array of bytes)
-  @param len   the length of the key, counting by bytes
-  @param level can be any 4-byte value
+  @param k      the key (the unaligned variable-length array of bytes)
+  @param length the length of the key, counting by bytes
+  @param level  can be any 4-byte value
 
 Returns a 32-bit value.  Every bit of the key affects every bit of
 the return value.  Every 1-bit and 2-bit delta achieves avalanche.
