@@ -641,7 +641,7 @@ static void make_etag_hashcode( apr_pool_t *p, accept_rec *rec )
 {
     char *data;
     unsigned long hash;
-    int len, i;
+    int len;
 
     data = apr_pstrcat( p, rec->name, ";", rec->charset, NULL );
     len = mod_xhtml_strlen( data );
@@ -925,8 +925,7 @@ static apr_array_header_t *do_accept_charset_line(apr_pool_t *p,
         const char *accept_charset_line)
 {
     apr_array_header_t *accept_recs;
-    accept_rec *list, *item;
-    int star_found, iso8859_found, i;
+    int star_found, iso8859_found;
 
     if (accept_charset_line == NULL) {
         return NULL;
