@@ -521,8 +521,8 @@ static void make_etag_hashcode( apr_pool_t *p, accept_rec *rec )
  * from code in http_protocol.c in the Apache 1.3 core.
  */
 
-static const char *merge_validators(apr_pool_t *p, const char *old_variant,
-                                                   const char *new_variant)
+static char *merge_validators(apr_pool_t *p, char *old_variant,
+                                             char *new_variant)
 {
     int old_weak, new_weak;
     char *old_variable;
@@ -1149,16 +1149,14 @@ int xhtml_negotiate(request_rec *r)
          * appended to the ETag that would normally be returned
          * by Apache.
          */
-        char *etag = merge_validators( r->pool, r->vlist_validator,
-                                  result_rec->hashcode );
         r->content_type = reconstruct_content_type( r->pool, result_rec );
-        r->vlist_validator = etag;
-        ap_set_etag(r);
+        r->vlist_validator = merge_validators( r->pool, r->vlist_validator,
+                                  result_rec->hashcode );
 
         if( xns->log_fd != NULL ) {
             logmessage = apr_pstrcat(r->pool,
                     "Best content-type: ", r->content_type, "\n",
-                    "New validator is: ", etag, "\n",
+                    "New validator is: ", r->vlist_validator, "\n",
                     NULL );
             logsize = mod_xhtml_strlen( logmessage );
             apr_file_write(xns->log_fd, logmessage, &logsize );
