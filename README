@@ -6,6 +6,9 @@ This module provides content negotiation facilities for XHTML documents
 that conform to Appendix C compatibility requirements of the XHTML 1.0
 specification.
 
+This is the release for Apache 2.0.x. For the Apache 1.3.x server,
+please download the 1.3 compatible package.
+
 This allows compatible browsers to view XHTML content as XML-compliant
 documents, and older or less compatible clients to view XHTML content
 as text/html documents.
