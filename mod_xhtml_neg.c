@@ -115,7 +115,11 @@
 #include "http_config.h"
 #include "http_request.h"
 
-/* This is naughty */
+/* This is naughty, because it gives us access to private areas of
+ * http_core.c. We use this to retrieve default charset information
+ * from the core module. This is populated by the AddDefaultCharset
+ * directive.
+ */
 #define CORE_PRIVATE
 
 #include "http_core.h"
@@ -199,9 +203,9 @@ typedef struct {
  */
 
 typedef struct {
-    char *name;             /**< MUST be lowercase */
+    char *name;             /**< The name, normalised to lowercase */
     float q_value;          /**< Quality value, from 0 to 1. */
-    char *charset;          /**< for content-type only */
+    char *charset;          /**< Charset parameter, for content-type only */
     char *profile;          /**< The XHTML profile, as per RFC 3236 */
     int stars;              /**< How many stars in this accept token? */
     char *hashcode;         /**< The hashcode to be appended to Etags */
@@ -226,6 +230,9 @@ typedef struct {
  * Test whether a string is empty without having to do a full scan of the
  * string just to return a length, as per strlen.
  *
+ * @param str a string pointer, possibly NULL, to be tested
+ * @return non-zero if the pointer is NULL, or points to a zero-length
+ * string, otherwise zero
  * @todo could macro-ise this function.
  */
 
@@ -234,8 +241,11 @@ static int mod_xhtml_strempty( const char *str ) {
 }
 
 /**
- * Re-implement strlen, since relying on it being included somewhere along
- * the way appears to be unsafe.
+ * Calculate the length of the given string. The pointer may be NULL.
+ *
+ * @param str a string pointer, possibly NULL, to be tested
+ * @return the length of the string if the pointer is non-NULL, otherwise
+ * zero
  */
 
 static int mod_xhtml_strlen( const char *str ) {
@@ -254,6 +264,13 @@ static int mod_xhtml_strlen( const char *str ) {
 
 /**
  * Compare one string against another in a case-sensitive manner.
+ * Will correctly deal with either pointer being NULL.
+ *
+ * @param str1 the first string pointer to be compared
+ * @param str2 the second string pointer to be compared
+ * @return zero if the strings are identical, less than zero if the
+ * first string is less than the second, or greater than zero if the
+ * first string is greater than the second
  */
 
 static int mod_xhtml_strcmp( const char *str1, const char *str2 ) {
@@ -288,6 +305,13 @@ static int mod_xhtml_strcmp( const char *str1, const char *str2 ) {
 
 /**
  * Compare one string against another in a case-insensitive manner.
+ * Will correctly deal with either pointer being NULL.
+ *
+ * @param str1 the first string pointer to be compared
+ * @param str2 the second string pointer to be compared
+ * @return zero if the strings are identical, less than zero if the
+ * first string is less than the second, or greater than zero if the
+ * first string is greater than the second
  */
 
 static int mod_xhtml_stricmp( const char *str1, const char *str2 ) {
@@ -332,6 +356,14 @@ static int mod_xhtml_stricmp( const char *str1, const char *str2 ) {
 /**
  * Compare strings up to a specified limit in a case-sensitive manner.
  * If a NULL byte is encountered, finish comparing at that character.
+ * Will correctly deal with either pointer being NULL.
+ *
+ * @param str1 the first string pointer to be compared
+ * @param str2 the second string pointer to be compared
+ * @param len the maximum number of characters to be compared
+ * @return zero if the substrings are identical, less than zero if the
+ * first substring is less than the second, or greater than zero if the
+ * first substring is greater than the second
  */
 
 static int mod_xhtml_strncmp( const char *str1, const char *str2,
@@ -369,6 +401,14 @@ static int mod_xhtml_strncmp( const char *str1, const char *str2,
 /**
  * Compare strings up to a specified limit in a case-insensitive manner.
  * If a NULL byte is encountered, finish comparing at that character.
+ * Will correctly deal with either pointer being NULL.
+ *
+ * @param str1 the first string pointer to be compared
+ * @param str2 the second string pointer to be compared
+ * @param len the maximum number of characters to be compared
+ * @return zero if the substrings are identical, less than zero if the
+ * first substring is less than the second, or greater than zero if the
+ * first substring is greater than the second
  */
 
 static int mod_xhtml_strnicmp( const char *str1, const char *str2,
@@ -416,6 +456,12 @@ static int mod_xhtml_strnicmp( const char *str1, const char *str2,
 /**
  * Determines if the given string end with the given suffix. Case matching
  * can be enabled or disabled.
+ *
+ * @param reference the reference string to be tested, possibly NULL
+ * @param suffix the suffix to test against, possibly NULL
+ * @param casecompare non-zero if a case sensitive compare is wanted,
+ * otherwise zero for a case insensitive compare
+ * @return non-zero if the suffix matches, otherwise zero
  */
 
 static int mod_xhtml_strendswith( const char *reference, const char *suffix,
@@ -455,6 +501,10 @@ static int mod_xhtml_strendswith( const char *reference, const char *suffix,
  * This naughty function goes digging into the Apache http_core module
  * to find the default character set.
  *
+ * @param r the current HTTP request from which we can determine the
+ * configuration of the Apache core
+ * @return the default character set as configured in the Apache core,
+ * or NULL if no value is configured
  * @todo Is there a cleaner way to find the default charset information?
  */
 
@@ -476,6 +526,10 @@ static const char *get_default_charset( request_rec *r )
  * Given an array of extension_rec records, find one with the given file
  * extension. If a match is found, return the extension_rec, otherwise
  * return NULL.
+ *
+ * @param extensions an array of extension_rec elements to be scanned
+ * @param ext the file extension to match
+ * @return the matching extension_rec item if one was found, otherwise NULL
  */
 
 static extension_rec *find_extension( apr_array_header_t *extensions,
@@ -505,6 +559,10 @@ static extension_rec *find_extension( apr_array_header_t *extensions,
 /**
  * Count the number of stars in an Accept content token. This helps determine
  * priority in case of a tie in q-value priorities.
+ *
+ * @param content_type the content token that we're interested in, possibly
+ * NULL
+ * @return the number of '*' characters in the string
  */
 
 static int count_stars(const char *content_type) {
@@ -531,6 +589,10 @@ static int count_stars(const char *content_type) {
  * In the case where we also have a charset entry, have to create the full
  * content-type string.
  *
+ * @param p a memory pool from which we can allocate temporary memory for this
+ * request
+ * @param content_rec the accept_rec that matched the content negotiation
+ * @param a string that contains a correctly formatted content-type value
  * @todo should we send the "profile" parameter as well?
  */
 
@@ -561,6 +623,10 @@ static char *reconstruct_content_type( apr_pool_t *p, accept_rec *content_rec )
  * The data that we use to generate the hash is the content-type and charset,
  * concatenated as one long string.
  *
+ * @param p a memory pool from which we can allocate temporary memory for this
+ * request
+ * @param rec the accept_rec that matched the content negotiation; the hash
+ * value will be added to this structure
  * @todo If the content-type returned ever includes the "profile" parameter,
  * include it as part of the hash code.
  */
@@ -591,6 +657,15 @@ static void make_etag_hashcode( apr_pool_t *p, accept_rec *rec )
  * contains a charset parameter, it is returned as-is. Otherwise, the
  * parameter default_charset is used. Note that default_charset can be
  * NULL, in which case charset will be set to the empty string.
+ *
+ * @param p a memory pool from which we can allocate temporary memory for this
+ * request
+ * @param rec the accept_rec that matched the content negotiation
+ * @param default_charset the default character set as configured in the
+ * Apache core
+ * @return the original accept_rec if it already contains a charset parameter,
+ * otherwise a new accept_rec containing the same information and the default
+ * charset parameter
  */
 
 static accept_rec *make_default_accept( apr_pool_t *p, accept_rec *rec,
@@ -617,6 +692,14 @@ static accept_rec *make_default_accept( apr_pool_t *p, accept_rec *rec,
 /**
  * Merge vlist_validators from different modules. This code is adapted
  * from code in http_protocol.c in the Apache 1.3 core.
+ *
+ * @param p a memory pool from which we can allocate temporary memory for this
+ * request
+ * @param old_variant an Etag variant taken from the vlist_validator parameter
+ * of the current request
+ * @param new_variant an Etag variant as supplied by make_etag_hashcode
+ * @return a correctly merged Etag variant, taking into account whether either
+ * variant has a weak validator attached, or whether either variant is NULL
  */
 
 static char *merge_validators(apr_pool_t *p, char *old_variant,
@@ -668,6 +751,11 @@ static char *merge_validators(apr_pool_t *p, char *old_variant,
  * For a given filename, scan through an array of extension_rec records
  * until we find a match. The first match wins. If no match is found,
  * NULL is returned.
+ *
+ * @param extensions an array of extension_rec elements containing filename
+ * suffixes to be matched
+ * @param filename the filename we want to match
+ * @return the matching extension_rec item if one exists, otherwise NULL
  */
 
 static extension_rec *get_extension_for_filename(
@@ -691,6 +779,12 @@ static extension_rec *get_extension_for_filename(
 /**
  * Get a single mime type entry --- one media type and parameters;
  * enter the values we recognize into the argument accept_rec
+ *
+ * @param p a memory pool from which we can allocate temporary memory for this
+ * request
+ * @param result the accept_rec to be populated by parsing the accept_line
+ * @param accept_line a string containing the accept token to be parsed
+ * @return any remaining accept_line string left to be parsed
  */
 
 static const char *get_entry(apr_pool_t *p, accept_rec *result,
@@ -792,6 +886,11 @@ static const char *get_entry(apr_pool_t *p, accept_rec *result,
  * The profile parameter was added to handle section 8 of RFC 3236.
  * These probably won't appear at an origin server, but we handle
  * them explicitly if they do.
+ *
+ * @param p a memory pool from which we can allocate temporary memory for this
+ * request
+ * @param accept_line the HTTP Accept request value to be parsed
+ * @return an array of accept_rec items containing the parsed Accept tokens
  */
 
 static apr_array_header_t *do_accept_line(apr_pool_t *p,
@@ -816,6 +915,13 @@ static apr_array_header_t *do_accept_line(apr_pool_t *p,
 /**
  * Deal explicitly with Accept-Charset headers. There is an extra record
  * inserted when neither "*" nor "ISO-8859-1" are mentioned.
+ *
+ * @param p a memory pool from which we can allocate temporary memory for this
+ * request
+ * @param accept_charset_line the HTTP Accept-Charset request value to be
+ * parsed
+ * @return an array of accept_rec items containing the parsed Accept-Charset
+ * tokens
  */
 
 static apr_array_header_t *do_accept_charset_line(apr_pool_t *p,
@@ -869,6 +975,11 @@ static apr_array_header_t *do_accept_charset_line(apr_pool_t *p,
 /**
  * Look for a matching charset within the given array of accept_recs. If we
  * find a match, return the corresponding q value, otherwise return 0.0.
+ *
+ * @param accept_charsets an array of accept_rec items containing
+ * Accept-Charset tokens to be matched
+ * @param content_charset the target charset parameter to match
+ * @return the q value of the best match, or 0.0f if no match was found
  */
 
 static float charsets_match( apr_array_header_t *accept_charsets,
@@ -913,6 +1024,15 @@ static float charsets_match( apr_array_header_t *accept_charsets,
  * (if any was specified), the q value of the Accept content-type header, and
  * the q value of the Accept-Charset header. Where no q-value is specified,
  * the value "1.0" is used.
+ *
+ * @param content_type the content-type token to match
+ * @param content_accept the accept token to be matched
+ * @param accept_charsets an array of accept_rec items containing
+ * Accept-Charset tokens to be matched
+ * @param default_charset the default charset value as configured in the
+ * Apache core
+ * @return the q value of the best matching content-type and charset
+ * combination, or 0.0f if no match was found
  */
 
 static float types_match( accept_rec *content_type,
@@ -1030,6 +1150,22 @@ static float types_match( accept_rec *content_type,
  * Implements the best match algorithm for a given Accept header, possible
  * content-type headers and an optional default content-type in the event of
  * a star-slash-star match.
+ *
+ * @param accept_type an array of accept_rec items containing Accept tokens
+ * @param content_type an array of accept_rec items containing possible
+ * content-type tokens to be matched
+ * @param accept_charset an array of accept_rec items containing
+ * Accept-Charset tokens
+ * @param default_charset the default character set as configured in the
+ * Apache core
+ * @param stars_to_match the number of '*' tokens at which we start ignoring
+ * the Accept token
+ * @param xns the configuration state of the module in case we need to write
+ * to the log file
+ * @param p a memory pool from which we can allocate temporary memory for this
+ * request
+ * @return an accept_rec structure containing the best match we could find for
+ * the current request, or NULL if we couldn't find a match
  */
 
 static accept_rec *best_match(apr_array_header_t *accept_type,
@@ -1129,6 +1265,8 @@ static accept_rec *best_match(apr_array_header_t *accept_type,
  * Here we first check any existing Vary header for the presence of a "*".
  * If "Vary: *" exists, return it unaltered. Otherwise, we need to merge two
  * new tokens: "Accept" and "Accept-Charset".
+ *
+ * @param r the current HTTP request to which we merge Vary tokens
  */
 
 static void set_vary_header(request_rec *r)
@@ -1158,6 +1296,10 @@ static void set_vary_header(request_rec *r)
  * we always return DECLINED, even though handling was a success.
  * We do this so that the default handler will always run, and so that
  * ETag is handled correctly for both 200 OK and 304 Not Modified cases.
+ *
+ * @param r the current HTTP request
+ * @return DECLINED, to indicate the request should be processed by the
+ * next handler in the chain
  */
 
 int xhtml_negotiate(request_rec *r)
@@ -1300,17 +1442,21 @@ int xhtml_negotiate(request_rec *r)
 
 /**
  * Is this module active for the given directory.
+ *
+ * @param in_dir_config the configuration information for this directory
+ * @param active a yes/no flag indicating whether the module should be active
+ * @return NULL to indicate that processing was successful
  */
 
 static const char *set_xhtml_active(cmd_parms *cmd,
-                                    void *in_dir_config, int arg)
+                                    void *in_dir_config, int active)
 {
     xhtml_dir_config *dir_config = in_dir_config;
 
     /* If we're here at all it's because someone explicitly
      * set the active flag
      */
-    if ( arg ) {
+    if ( active ) {
         dir_config->active = active_on;
     } else {
         dir_config->active = active_off;
@@ -1321,25 +1467,36 @@ static const char *set_xhtml_active(cmd_parms *cmd,
 /**
  * Set whether HTTP 1.0 caching should be allowed. Default to "no" unless
  * specifically overridden.
+ *
+ * @param cmd the configuration information for this module on a per-server
+ * basis
+ * @param cache a flag indicating whether HTTP 1.0 caching should be enabled
+ * @return NULL to indicate that processing was successful
  */
 
 static const char *set_xhtml_cache_negotiated(cmd_parms *cmd, void *dummy,
-                                              int arg)
+                                              int cache)
 {
     xhtml_neg_state *xns;
 
     xns = ap_get_module_config (cmd->server->module_config,
                                 &xhtml_neg_module);
 
-    if( arg ) {
+    if( cache ) {
         xns->cache = caching_on;
     } else {
         xns->cache = caching_off;
     }
+    return NULL;
 }
 
 /**
  * Add content types for the given file extension.
+ *
+ * @param in_dir_config the configuration information for this directory
+ * @param ext the file extension we're configuring
+ * @param type the content type to be added for this file extension
+ * @return NULL to indicate that processing was successful
  */
 
 static const char *add_xhtml_type(cmd_parms *cmd, void *in_dir_config,
@@ -1376,6 +1533,11 @@ static const char *add_xhtml_type(cmd_parms *cmd, void *in_dir_config,
 /**
  * Note the minimun number of stars in an Accept token that should be
  * ignored when performing negotiation.
+ *
+ * @param in_dir_config the configuration information for this directory
+ * @param stars the number of '*' tokens at which we start ignoring any
+ * Accept tokens
+ * @return NULL to indicate that processing was successful
  */
 
 static const char *add_xhtml_ignore(cmd_parms *cmd, void *in_dir_config,
@@ -1399,6 +1561,11 @@ static const char *add_xhtml_ignore(cmd_parms *cmd, void *in_dir_config,
 
 /**
  * Set the log file name for this module.
+ *
+ * @param cmd the configuration information for this module on a per-server
+ * basis
+ * @param logfile the name of the log file to which the module should write
+ * @return NULL to indicate that processing was successful
  */
 
 static const char *add_xhtml_log(cmd_parms *cmd, void *dummy,
@@ -1417,6 +1584,10 @@ static const char *add_xhtml_log(cmd_parms *cmd, void *dummy,
 
 /**
  * Create a default XHTML negotiation module configuration record.
+ *
+ * @param p a memory pool from which we can allocate memory that can later
+ * be recycled
+ * @return a new per-server configuration structure for this module
  */
 
 static void *make_xhtml_neg_state (apr_pool_t *p, server_rec *s)
@@ -1433,6 +1604,10 @@ static void *make_xhtml_neg_state (apr_pool_t *p, server_rec *s)
 
 /**
  * Create a default directory configuration module.
+ *
+ * @param p a memory pool from which we can allocate memory that can later
+ * be recycled
+ * @return a new per-directory configuration structure for this module
  */
 
 static void *create_xhtml_dir_config(apr_pool_t *p, char *dummy)
@@ -1449,6 +1624,12 @@ static void *create_xhtml_dir_config(apr_pool_t *p, char *dummy)
 
 /**
  * Merge configuration info from different directories.
+ *
+ * @param p a memory pool from which we can allocate memory that can later
+ * be recycled
+ * @param basev the base directory configuration to be merged
+ * @param addv the additional directory configuration to be merged
+ * @return a merged per-directory configuration structure for this module
  */
 
 static void *merge_xhtml_dir_configs(apr_pool_t *p, void *basev, void *addv)
@@ -1492,6 +1673,11 @@ static void *merge_xhtml_dir_configs(apr_pool_t *p, void *basev, void *addv)
 
 /**
  * Initialize the log file, if one is specified.
+ *
+ * @param s the server configuration from which we derive the state of this
+ * module
+ * @param p a memory pool from which we can allocate memory that can later
+ * be recycled
  */
 
 static int init_xhtml_log (apr_pool_t *pconf, apr_pool_t *plog,
