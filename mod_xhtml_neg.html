@@ -107,14 +107,19 @@
 	 <ul>
 	 <li>When a "q" parameter is not specified, 1.0 is assumed. Values
 	 for "q" should be between 0.0 and 1.0.</li>
-	 <li>If a "charset" parameter is not specified, "iso-8859-1" is assumed
-	 unless the content type is  "text/xml" or "text/xml-external-parsed-entity",
-	 where "us-ascii" is assumed.</li>
+	 <li>If a "charset" parameter is not specified, the character set is taken
+    from the <code>AddDefaultCharset</code> directive. If this is not
+	 specified, "iso-8859-1" is assumed unless the content type is  "text/xml"
+	 or "text/xml-external-parsed-entity", where "us-ascii" is assumed.</li>
 	 <li>If a "profile" is not specified, none is assumed.</li>
 	 </ul>
 	 
 	 <p>If no match is found using content-negotiation, the default
 	 content type is used.</p>
+	 
+	 <p>Note that setting the <code>AddDefaultCharset</code> directive for the
+	 Apache core is recommended regardless of whether the "charset" parameter
+	 is specified.</p>
 
     <h2><a id="starsignore"
     name="starsignore">XhtmlNegStarsIgnore</a></h2>
@@ -160,6 +165,8 @@
 	  HTTP 1.1 gives proxies the information they need in order to send
 	  correctly negotiated content to user-agents.</p>
     <hr />
+
+	 <p>Back <a href="./">home</a>.</p>
   </body>
 </html>
 
