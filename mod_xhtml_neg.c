@@ -521,48 +521,48 @@ static void make_etag_hashcode( apr_pool_t *p, accept_rec *rec )
  * from code in http_protocol.c in the Apache 1.3 core.
  */
 
-static char *merge_validators(apr_pool_t *p, char *old_variant, char *new_variant)
+static const char *merge_validators(apr_pool_t *p, const char *old_variant,
+                                                   const char *new_variant)
 {
-    char *etag;
     int old_weak, new_weak;
+    char *old_variable;
 
     if (mod_xhtml_strempty(old_variant)) {
-        etag = new_variant;
+        return new_variant;
     } else if (mod_xhtml_strempty(new_variant)) {
-        etag = old_variant;
-    } else {
-        /* Merge any two vlist entries: one from any previous module, and
-         * one from the current module. This merging makes revalidation
-         * somewhat safer, ensures that caches which can deal with
-         * Vary will (eventually) be updated if the set of variants is
-         * changed, and is also a protocol requirement for transparent
-         * content negotiation.
-         */
-
-        /* if the variant list validator is weak, we make the whole
-         * structured etag weak.  If we would not, then clients could
-         * have problems merging range responses if we have different
-         * variants with the same non-globally-unique strong etag.
-         */
-
-        old_weak = (old_variant[0] == 'W');
-        new_weak = (new_variant[0] == 'W');
-
-        /* merge old and new variant_etags into a structured etag */
-        old_variant[strlen(old_variant) - 1] = '\0';
-        if (new_weak)
-            new_variant += 3;
-        else
-            new_variant++;
-
-        if((old_weak == 0) && (new_weak != 0)) {
-            etag = apr_pstrcat(p, "W/", old_variant, ";", new_variant, NULL);
-        } else {
-            etag = apr_pstrcat(p, old_variant, ";", new_variant, NULL);
-        }
+        return old_variant;
     }
 
-    return etag;
+    /* Merge any two vlist entries: one from any previous module, and
+     * one from the current module. This merging makes revalidation
+     * somewhat safer, ensures that caches which can deal with
+     * Vary will (eventually) be updated if the set of variants is
+     * changed, and is also a protocol requirement for transparent
+     * content negotiation.
+     */
+
+    /* if the variant list validator is weak, we make the whole
+     * structured etag weak.  If we would not, then clients could
+     * have problems merging range responses if we have different
+     * variants with the same non-globally-unique strong etag.
+     */
+    old_weak = (old_variant[0] == 'W');
+    new_weak = (new_variant[0] == 'W');
+
+    /* merge old and new variant_etags into a structured etag */
+
+    old_variable = apr_pstrdup( p, old_variant );
+    old_variable[strlen(old_variable) - 1] = '\0';
+    if ((new_weak) && (mod_xhtml_strlen(old_variable) > 3))
+        new_variant += 3;
+    else
+        new_variant++;
+
+    if((old_weak == 0) && (new_weak != 0)) {
+        return apr_pstrcat(p, "W/", old_variable, ";", new_variant, NULL);
+    }
+
+    return apr_pstrcat(p, old_variable, ";", new_variant, NULL);
 }
 
 
@@ -1069,25 +1069,9 @@ int xhtml_negotiate(request_rec *r)
         return HTTP_INTERNAL_SERVER_ERROR;
     };
 
-    /* Return OK if either active isn't ON, or stars_ignore is 0. */
-    if( conf->active != ACTIVE_ON ) {
-        return OK;
-    }
-
-    if( conf->stars_ignore == 0 ) {
-        return OK;
-    }
-
     /* Only service requests for GET or HEAD methods. */
     if( r->method_number != M_GET ) {
         return OK;
-    }
-
-    /* This module is concerned with rewriting Content-Type, and adding a Vary
-     * header. For HTTP 0.9, neither of these functions are relevant.
-     */
-    if( r->assbackwards ) {
-         return OK;
     }
 
     /* Retrieve the HTTP request headers table. */
@@ -1118,6 +1102,7 @@ int xhtml_negotiate(request_rec *r)
 
     /* Do some logging... */
     if( xns->log_fd != NULL ) {
+
         logmessage = apr_pstrcat(r->pool,
                 "Filename is ", filename, "\n",
                 "File extension found -- ", extension, "\n", NULL );
@@ -1152,18 +1137,20 @@ int xhtml_negotiate(request_rec *r)
                              xns );
 
     if( result_rec != NULL ) {
-        /* Construct a "suffix" for the ETag, and make sure it gets
+        /* Construct a new ETag suffix, and make sure it gets
          * appended to the ETag that would normally be returned
          * by Apache.
          */
-        r->vlist_validator = merge_validators( r->pool, r->vlist_validator,
-                                               result_rec->hashcode );
+        const char *old_etag = apr_table_get( r->headers_out, "Etag" );
+        const char *etag = merge_validators( r->pool, old_etag,
+                                  result_rec->hashcode );
+        apr_table_setn(r->headers_out, "Etag", etag );
         r->content_type = reconstruct_content_type( r->pool, result_rec );
 
         if( xns->log_fd != NULL ) {
             logmessage = apr_pstrcat(r->pool,
                     "Best content-type: ", r->content_type, "\n",
-                    "New validator is: ", r->vlist_validator, "\n",
+                    "New validator is: ", etag, "\n",
                     NULL );
             logsize = mod_xhtml_strlen( logmessage );
             apr_file_write(xns->log_fd, logmessage, &logsize );
@@ -1191,6 +1178,42 @@ int xhtml_negotiate(request_rec *r)
 
     return OK;
 }
+
+/* Filter code goes here */
+static void xhtml_neg_insert_output_filter(request_rec *r)
+{
+    xhtml_dir_config *conf = ap_get_module_config(r->per_dir_config,
+                                                 &xhtml_neg_module);
+
+    if ((conf->active == ACTIVE_ON) && (conf->stars_ignore > 0)) {
+        ap_add_output_filter("XHTML_NEGOTIATION_OUT", NULL, r, r->connection);
+    }
+}
+
+/*
+ * This is the output filter identified by the name "XHTML_NEGOTIATION_OUT"
+ */
+
+static apr_status_t xhtml_negotiation_output_filter(ap_filter_t *f,
+                                             apr_bucket_brigade *in)
+{
+    xhtml_dir_config *conf = ap_get_module_config(f->r->per_dir_config,
+                                                 &xhtml_neg_module);
+
+    ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, f->r->server,
+                 "mod_xhtml_neg: xhtml_negotiation_output_filter()");
+
+    /* do the fixup */
+    xhtml_negotiate(f->r);
+
+    /* remove ourselves from the filter chain */
+    ap_remove_output_filter(f);
+
+    /* send the data up the stack */
+    return ap_pass_brigade(f->next,in);
+}
+
+
 
 
 /* All Apache configuration file code goes here... */
@@ -1426,7 +1449,10 @@ static int init_xhtml_log (apr_pool_t *pconf, apr_pool_t *plog,
 static void xhtml_register_hooks(apr_pool_t *p)
 {
     ap_hook_post_config(init_xhtml_log, NULL, NULL, APR_HOOK_MIDDLE);
-    ap_hook_fixups(xhtml_negotiate, NULL, NULL, APR_HOOK_MIDDLE);
+    ap_hook_insert_filter(xhtml_neg_insert_output_filter, NULL, NULL, APR_HOOK_LAST);
+    ap_register_output_filter("XHTML_NEGOTIATION_OUT",
+                              xhtml_negotiation_output_filter,
+                              NULL, AP_FTYPE_CONTENT_SET);
 }
 
 command_rec config_xhtml_cmds[] = {
