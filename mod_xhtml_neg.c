@@ -73,6 +73,8 @@
  * From http://www.w3.org/2003/01/xhtml-mimetype/content-negotiation
  * Etags should be unique for each content-type returned. This is done by
  * adding our own suffix to Etag headers when a negotiation is successful.
+ * The suffix is a hash of the content-type header value returned to the
+ * client.
  *
  * @author Nicholas Cull <run2000@users.sourceforge.net>
  * @date 1 March 2004
@@ -87,6 +89,7 @@
  * 0.92 Pick up the AddDefaultCharset directive from the Apache core \n
  * 0.93 Use a better hash function for ETag uniqueness \n
  * 0.94 Parse q-values correctly irrespective of system locale \n
+ * 1.0 pre 1 Prepare for stable release \n
  *
  * @directive
  * @c XhtmlNegActive Is this module enabled? Defaults to no. \n
