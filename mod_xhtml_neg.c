@@ -145,6 +145,16 @@ static apr_fileperms_t xfer_perms = APR_OS_DEFAULT;
 #define DEFAULT_TEXT_XML_CHARSET "us-ascii"
 
 /**
+ * Test whether a string is empty without having to do a full scan of the
+ * string just to return a length, as per strlen.
+ *
+ * @param str a string pointer, possibly NULL, to be tested
+ * @return non-zero if the pointer is NULL, or points to a zero-length
+ * string, otherwise zero
+ */
+#define mod_xhtml_strempty(str) ((((str) == NULL) || (*(str) == '\0')) ? 1 : 0)
+
+/**
  * Enumeration for determining whether processing should be enabled for
  * this module. By default, we set the directory config state to
  * active_dontcare, meaning the value hasn't been explicitly set. When
@@ -224,20 +234,6 @@ typedef struct {
  * Utility functions for strings, since we can't rely on these functions being
  * included.
  */
-
-/**
- * Test whether a string is empty without having to do a full scan of the
- * string just to return a length, as per strlen.
- *
- * @param str a string pointer, possibly NULL, to be tested
- * @return non-zero if the pointer is NULL, or points to a zero-length
- * string, otherwise zero
- * @todo could macro-ise this function.
- */
-
-static int mod_xhtml_strempty( const char *str ) {
-    return (( str == NULL ) || ( str[0] == '\0' )) ? 1 : 0;
-}
 
 /**
  * Calculate the length of the given string. The pointer may be NULL.
@@ -1142,7 +1138,7 @@ static float types_match( accept_rec *content_type,
     content_profile = content_type->profile;
     accept_profile = content_accept->profile;
 
-    if( mod_xhtml_strempty( accept_profile ) ) {
+    if( mod_xhtml_strempty( accept_profile )) {
         /* Accept profile is specified in the request. */
         if( ! mod_xhtml_strempty( content_profile )) {
             /* Accept token specifies a profile, but server does not.
