@@ -91,7 +91,7 @@
  * @c XhtmlNegLog    A file name for an output log file \n
  * @c XhtmlNegTypes A file extension followed by one or more matching
  *                  content-type strings \n
- * @c XhtmlNegStarsIgnore The number of stars in an Accept header which should
+ * @c XhtmlNegStarsIgnore The number of stars in an Accept token which should
  *                        be ignored if we match them \n
  * @c XhtmlNegCache Should negotiated HTTP 1.0 requests be cacheable?
  *                  Defaults to no \n
@@ -182,7 +182,7 @@ typedef struct {
 /**
  * A per-directory configuration state for this module. Here we record the
  * file extension to content-type mappings, whether the module should be
- * active for this directory, and the types of wildcard Accept headers that
+ * active for this directory, and the types of wildcard Accept tokens that
  * we should ignore.
  */
 
@@ -203,7 +203,7 @@ typedef struct {
     float q_value;          /**< Quality value, from 0 to 1. */
     char *charset;          /**< for content-type only */
     char *profile;          /**< The XHTML profile, as per RFC 3236 */
-    int stars;              /**< How many stars in this accept name? */
+    int stars;              /**< How many stars in this accept token? */
     char *hashcode;         /**< The hashcode to be appended to Etags */
 } accept_rec;
 
@@ -214,7 +214,7 @@ typedef struct {
 
 typedef struct {
     char *extension;                   /**< Filename extension */
-    apr_array_header_t *content_types; /**< Array of content accept headers */
+    apr_array_header_t *content_types; /**< Array of content accept tokens */
 } extension_rec;
 
 /*
@@ -503,7 +503,7 @@ static extension_rec *find_extension( apr_array_header_t *extensions,
 }
 
 /**
- * Count the number of stars in an Accept content header. This helps determine
+ * Count the number of stars in an Accept content token. This helps determine
  * priority in case of a tie in q-value priorities.
  */
 
@@ -833,7 +833,7 @@ static apr_array_header_t *do_accept_charset_line(apr_pool_t *p,
     star_found = 0;
     iso8859_found = 0;
 
-    /* Scan all the accept_recs items for a name of "ISO-8859-1" (case
+    /* Scan all the accept_recs tokens for a name of "ISO-8859-1" (case
      * insensitive). If there are no matching records, construct one with
      * a q value of "1", as per section 14.2 of the HTTP 1.1 spec (RFC 2616).
      * Also have to take into account whether "*" is present (this point is
@@ -896,7 +896,7 @@ static float charsets_match( apr_array_header_t *accept_charsets,
 }
 
 /**
- * Determine a given content_type record matches the criteria of the given
+ * Determine if a given content_type record matches the criteria of the given
  * content_accept record. Returns a quality value for the given variables.
  *
  * First, check whether names match, depending on whether any stars are
@@ -905,7 +905,7 @@ static float charsets_match( apr_array_header_t *accept_charsets,
  * content-type only.
  *
  * Once we match based on names, check whether a charset is present in the
- * content_acceptrecord. If so, need to match charsets exactly. Otherwise,
+ * content_accept record. If so, need to match charsets exactly. Otherwise,
  * no further check is needed, and we can return true immediately.
  *
  * The quality value returned is a straight multiplication of all the q-values
@@ -960,7 +960,7 @@ static float types_match( accept_rec *content_type,
     if( mod_xhtml_strempty( accept_profile ) ) {
         /* Accept profile is specified in the request. */
         if( ! mod_xhtml_strempty( content_profile )) {
-            /* Accept header specifies a profile, but server does not.
+            /* Accept token specifies a profile, but server does not.
              * Have to reject. (RFC 3236 doesn't specify a default.)
              *
              * Note that although origin servers don't have to specify
@@ -1008,7 +1008,7 @@ static float types_match( accept_rec *content_type,
     }
 
     if( mod_xhtml_strempty( content_accept->charset )) {
-        /* Accept header says we accept anything. Have to check for
+        /* Accept token says we accept anything. Have to check for
          * Accept-Charset also.
          */
         charset_q = charsets_match( accept_charsets, content_charset );
