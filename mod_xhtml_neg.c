@@ -56,7 +56,8 @@
  * University of Illinois, Urbana-Champaign.
  */
 
-/*
+/**
+ * @file
  * mod_xhtml_neg -- a module to negotiate an appropriate content-type for
  * XHTML content. Clients that request application/xhtml+xml will be returned
  * it, other clients will receive text/html for backward compatibility.
@@ -73,27 +74,25 @@
  * Etags should be unique for each content-type returned. This is done by
  * adding our own suffix to Etag headers when a negotiation is successful.
  *
- * Author: Nicholas Cull <run2000@users.sourceforge.net>
- * Date: 1 March 2004
+ * @author Nicholas Cull <run2000@users.sourceforge.net>
+ * @date 1 March 2004
  *
- * Version history:
- *
+ * @history:
  * 0.5 Basic handling of Accept header
  * 0.6 Added charset handling
  * 0.7 Added profile handling, fixed up default charset for text/xml
  * 0.8 First public release.
  * 0.9 ETag handled correctly for different content types.
  *
- * Directives:
- *
- * XhtmlNegActive Is this module enabled? Defaults to no.
- * XhtmlNegLog  A file name for an output log file
- * XhtmlNegTypes A file extension followed by one or more matching
- *               content-type strings
- * XhtmlNegStarsIgnore The number of stars in an Accept header which should
- *                     be ignored if we match them
- * XhtmlNegCache Should negotiated HTTP 1.0 requests be cacheable?
- *               Defaults to no
+ * @directive
+ * @c XhtmlNegActive Is this module enabled? Defaults to no. \n
+ * @c XhtmlNegLog    A file name for an output log file \n
+ * @c XhtmlNegTypes A file extension followed by one or more matching
+ *                  content-type strings \n
+ * @c XhtmlNegStarsIgnore The number of stars in an Accept header which should
+ *                        be ignored if we match them \n
+ * @c XhtmlNegCache Should negotiated HTTP 1.0 requests be cacheable?
+ *                  Defaults to no \n
  */
 
 #include "apr.h"
@@ -111,58 +110,99 @@
 #include "http_core.h"
 #include "http_log.h"
 
+/** Read/write flags used when opening the log file. */
 static int xfer_flags = (APR_WRITE | APR_APPEND | APR_CREATE);
+
+/** Permission flags used when opening the log file. */
 static apr_fileperms_t xfer_perms = APR_OS_DEFAULT;
 
 /* #define MOD_XHTML_NEG_DEBUG 1 */
+
+/** The default HTTP character set for most content types. */
 #define DEFAULT_CHARSET_NAME "iso-8859-1"
+
+/** The default HTTP character set for text/xml and text/xml-external-entity
+  * content types. */
 #define DEFAULT_TEXT_XML_CHARSET "us-ascii"
 
-#define ACTIVE_ON       1
-#define ACTIVE_OFF      0
-#define ACTIVE_DONTCARE 2
+/**
+ * Enumeration for determining whether processing should be enabled for
+ * this module. By default, we set the directory config state to
+ * active_dontcare, meaning the value hasn't been explicitly set. When
+ * it is set by XhtmlNegActive, the directory config will be set to either
+ * active_on or active_off.
+ */
+typedef enum {
+    active_on = 1,          /**< processing should be active */
+    active_off = 0,         /**< processing should not be active */
+    active_dontcare = 2     /**< default processing state (not active) */
+} xhtml_neg_active;
 
-#define CACHE_ON        1
-#define CACHE_OFF       0
-#define CACHE_DONTCARE  2
+/**
+ * Enumeration for determining whether HTTP 1.0 caching should be allowed
+ * for negotiated documents. By default, we set the server config state to
+ * caching_dontcare, meaning the value hasn't been explicitly set. When it
+ * set by the XhtmlNegCache parameter, the server config will be set to
+ * either caching_on or caching_off.
+ */
+typedef enum {
+    caching_on = 1,         /**< HTTP 1.0 caching should be active */
+    caching_off = 0,        /**< HTTP 1.0 caching should not be active */
+    caching_dontcare = 2    /**< default processing state (not active) */
+} http_caching;
+
 
 module AP_MODULE_DECLARE_DATA xhtml_neg_module;
 
-typedef struct {
-    char *fname;          /* Name of the log file we write to, if any */
-    apr_file_t *log_fd;   /* File descriptor of the log file */
-    int cache_negotiated; /* Flag to caching negotiated content in HTTP 1.0 */
-} xhtml_neg_state;
-
-typedef struct {
-    int active;                 /* Is the module active for this directory? */
-    apr_array_header_t *extensions; /* An array of extension_rec records */
-    int stars_ignore;           /* How many content-type stars before
-                                   we ignore */
-} xhtml_dir_config;
-
-/*
- * Record of available info on a media type specified by the client
- * (we also use 'em for encodings and languages)
+/**
+ * A per-server configuration state for this module. Here we record any
+ * log file that we want to write to, the open file descriptor, and the
+ * caching state for HTTP 1.0 requests.
  */
 
 typedef struct {
-    char *name;                 /* MUST be lowercase */
-    float q_value;              /* Quality value, from 0 to 1. */
-    char *charset;              /* for content-type only */
-    char *profile;              /* The XHTML profile, as per RFC 3236 */
-    int stars;                  /* How many stars in this accept name? */
-    char *hashcode;
+    char *fname;          /**< Name of the log file we write to, if any */
+    apr_file_t *log_fd;   /**< File descriptor of the log file */
+    http_caching cache;   /**< Flag to cache negotiated content in
+                            *  HTTP 1.0 requests */
+} xhtml_neg_state;
+
+/**
+ * A per-directory configuration state for this module. Here we record the
+ * file extension to content-type mappings, whether the module should be
+ * active for this directory, and the types of wildcard Accept headers that
+ * we should ignore.
+ */
+
+typedef struct {
+    xhtml_neg_active active;  /**< Is the module active for this directory? */
+    apr_array_header_t *extensions; /**< An array of extension_rec records */
+    int stars_ignore;         /**< How many content-type stars before
+                                   we ignore */
+} xhtml_dir_config;
+
+/**
+ * Record of available info on a media type specified by the client.
+ * We also use them for encodings and profiles.
+ */
+
+typedef struct {
+    char *name;             /**< MUST be lowercase */
+    float q_value;          /**< Quality value, from 0 to 1. */
+    char *charset;          /**< for content-type only */
+    char *profile;          /**< The XHTML profile, as per RFC 3236 */
+    int stars;              /**< How many stars in this accept name? */
+    char *hashcode;         /**< The hashcode to be appended to Etags */
 } accept_rec;
 
-/*
+/**
  * Record the maps a file extension to zero or more content-types. The content
  * types themselves are stored as an array of accept_rec records.
  */
 
 typedef struct {
-    char *extension;                   /* Filename extension */
-    apr_array_header_t *content_types; /* Array of content accept headers */
+    char *extension;                   /**< Filename extension */
+    apr_array_header_t *content_types; /**< Array of content accept headers */
 } extension_rec;
 
 /* String utility functions start here. */
@@ -172,18 +212,18 @@ typedef struct {
  * included.
  */
 
-/*
+/**
  * Test whether a string is empty without having to do a full scan of the
  * string just to return a length, as per strlen.
  *
- * Todo: could macro-ise this function.
+ * @todo could macro-ise this function.
  */
 
 static int mod_xhtml_strempty( const char *str ) {
     return (( str == NULL ) || ( str[0] == '\0' )) ? 1 : 0;
 }
 
-/*
+/**
  * Re-implement strlen, since relying on it being included somewhere along
  * the way appears to be unsafe.
  */
@@ -202,7 +242,7 @@ static int mod_xhtml_strlen( const char *str ) {
    return len;
 }
 
-/*
+/**
  * Compare one string against another in a case-sensitive manner.
  */
 
@@ -236,7 +276,7 @@ static int mod_xhtml_strcmp( const char *str1, const char *str2 ) {
    }
 }
 
-/*
+/**
  * Compare one string against another in a case-insensitive manner.
  */
 
@@ -279,7 +319,7 @@ static int mod_xhtml_stricmp( const char *str1, const char *str2 ) {
    }
 }
 
-/*
+/**
  * Compare strings up to a specified limit in a case-sensitive manner.
  * If a NULL byte is encountered, finish comparing at that character.
  */
@@ -316,7 +356,7 @@ static int mod_xhtml_strncmp( const char *str1, const char *str2,
    return 0;
 }
 
-/*
+/**
  * Compare strings up to a specified limit in a case-insensitive manner.
  * If a NULL byte is encountered, finish comparing at that character.
  */
@@ -363,7 +403,7 @@ static int mod_xhtml_strnicmp( const char *str1, const char *str2,
 
 }
 
-/*
+/**
  * Determines if the given string end with the given suffix. Case matching
  * can be enabled or disabled.
  */
@@ -401,7 +441,7 @@ static int mod_xhtml_strendswith( const char *reference, const char *suffix,
     return 0;
 }
 
-/*
+/**
  * Given an array of extension_rec records, find one with the given file
  * extension. If a match is found, return the extension_rec, otherwise
  * return NULL.
@@ -431,7 +471,7 @@ static extension_rec *find_extension( apr_array_header_t *extensions,
     return NULL;
 }
 
-/*
+/**
  * Count the number of stars in an Accept content header. This helps determine
  * priority in case of a tie in q-value priorities.
  */
@@ -453,14 +493,14 @@ static int count_stars(const char *content_type) {
     return stars;
 }
 
-/*
+/**
  * Reconstruct the original content-type, if required due to special "charset"
  * values. Normally the content-type will be a plain string without charset
  * encoding. In these cases, just return the content-type without modification.
  * In the case where we also have a charset entry, have to create the full
  * content-type string.
  *
- * Todo: should we send the "profile" parameter as well?
+ * @todo should we send the "profile" parameter as well?
  */
 
 static char *reconstruct_content_type( apr_pool_t *p, accept_rec *content_rec )
@@ -480,7 +520,7 @@ static char *reconstruct_content_type( apr_pool_t *p, accept_rec *content_rec )
                        content_rec->charset, NULL );
 }
 
-/*
+/**
  * Make a simple hash code for the given accept_rec structure. This allows
  * us to generate unique Etags for accepted content-types. The Etag
  * consists of two simple values, the length of the interesting data,
@@ -490,8 +530,7 @@ static char *reconstruct_content_type( apr_pool_t *p, accept_rec *content_rec )
  * The data that we use to generate the hash is the content-type and charset,
  * concatenated as one long string.
  *
- * Todo:
- * If the content-type returned ever includes the "profile" parameter,
+ * @todo If the content-type returned ever includes the "profile" parameter,
  * include it as part of the hash code.
  */
 
@@ -516,7 +555,7 @@ static void make_etag_hashcode( apr_pool_t *p, accept_rec *rec )
                                len, (unsigned long) hash);
 }
 
-/*
+/**
  * Merge vlist_validators from different modules. This code is adapted
  * from code in http_protocol.c in the Apache 1.3 core.
  */
@@ -566,7 +605,7 @@ static char *merge_validators(apr_pool_t *p, char *old_variant,
 }
 
 
-/*
+/**
  * For a given filename, scan through an array of extension_rec records
  * until we find a match. The first match wins. If no match is found,
  * NULL is returned.
@@ -588,9 +627,9 @@ static extension_rec *get_extension_for_filename(
     return NULL;
 }
 
-/*
- * Following code modified from mod_negotiate.c
- *
+ /* Following code modified from mod_negotiate.c */
+
+/**
  * Get a single mime type entry --- one media type and parameters;
  * enter the values we recognize into the argument accept_rec
  */
@@ -680,8 +719,8 @@ static const char *get_entry(apr_pool_t *p, accept_rec *result,
     return accept_line;
 }
 
-/*
- * Dealing with Accept header lines ...
+/**
+ * Deal with Accept header lines.
  *
  * The Accept request header is handled by do_accept_line() - it has the
  * basic structure of a list of items of the format:
@@ -715,7 +754,7 @@ static apr_array_header_t *do_accept_line(apr_pool_t *p,
     return accept_recs;
 }
 
-/*
+/**
  * Deal explicitly with Accept-Charset headers. There is an extra record
  * inserted when neither "*" nor "ISO-8859-1" are mentioned.
  */
@@ -768,7 +807,7 @@ static apr_array_header_t *do_accept_charset_line(apr_pool_t *p,
     return accept_recs;
 }
 
-/*
+/**
  * Look for a matching charset within the given array of accept_recs. If we
  * find a match, return the corresponding q value, otherwise return 0.0.
  */
@@ -923,7 +962,7 @@ static float types_match( accept_rec *content_type,
     return 0.0f;
 }
 
-/*
+/**
  * Implements the best match algorithm for a given Accept header, possible
  * content-type headers and an optional default content-type in the event of
  * a star-slash-star match.
@@ -1015,7 +1054,7 @@ static accept_rec *best_match(apr_array_header_t *accept_type,
     return best_type;
 }
 
-/*
+/**
  * For HTTP 1.1 responses, where the content has been modified based on HTTP
  * request headers, need to set the Vary header to name the headers that the
  * variation was based on. For some requests, this cannot be determined by
@@ -1044,7 +1083,7 @@ static void set_vary_header(request_rec *r)
     apr_table_mergen( hdrs, "Vary", "Accept, Accept-Charset" );
 }
 
-/*
+/**
  * The actual content-negotiation phase of this module goes here.
  *
  * Note that due to the way we hook into the Apache handler system means
@@ -1175,7 +1214,7 @@ int xhtml_negotiate(request_rec *r)
         /* Really shouldn't cache responses for HTTP 1.0 or earlier.
          * Similarly to mod_negotiate, we make it configurable.
          */
-        if( xns->cache_negotiated != CACHE_ON ) {
+        if( xns->cache != caching_on ) {
             r->no_cache = 1;
         }
     } else {
@@ -1188,7 +1227,7 @@ int xhtml_negotiate(request_rec *r)
 
 /* All Apache configuration file code goes here... */
 
-/*
+/**
  * Is this module active for the given directory.
  */
 
@@ -1201,14 +1240,14 @@ static const char *set_xhtml_active(cmd_parms *cmd,
      * set the active flag
      */
     if ( arg ) {
-        dir_config->active = ACTIVE_ON;
+        dir_config->active = active_on;
     } else {
-        dir_config->active = ACTIVE_OFF;
+        dir_config->active = active_off;
     }
     return NULL;
 }
 
-/*
+/**
  * Set whether HTTP 1.0 caching should be allowed. Default to "no" unless
  * specifically overridden.
  */
@@ -1222,13 +1261,13 @@ static const char *set_xhtml_cache_negotiated(cmd_parms *cmd, void *dummy,
                                 &xhtml_neg_module);
 
     if( arg ) {
-        xns->cache_negotiated = CACHE_ON;
+        xns->cache = caching_on;
     } else {
-        xns->cache_negotiated = CACHE_OFF;
+        xns->cache = caching_off;
     }
 }
 
-/*
+/**
  * Add content types for the given file extension.
  */
 
@@ -1263,7 +1302,7 @@ static const char *add_xhtml_type(cmd_parms *cmd, void *in_dir_config,
     return NULL;
 }
 
-/*
+/**
  * Note the minimun number of stars in an Accept token that should be
  * ignored when performing negotiation.
  */
@@ -1287,7 +1326,7 @@ static const char *add_xhtml_ignore(cmd_parms *cmd, void *in_dir_config,
     return NULL;
 }
 
-/*
+/**
  * Set the log file name for this module.
  */
 
@@ -1305,7 +1344,7 @@ static const char *add_xhtml_log(cmd_parms *cmd, void *dummy,
     return NULL;
 }
 
-/*
+/**
  * Create a default XHTML negotiation module configuration record.
  */
 
@@ -1316,12 +1355,12 @@ static void *make_xhtml_neg_state (apr_pool_t *p, server_rec *s)
 
     xns->fname = NULL;
     xns->log_fd = NULL;
-    xns->cache_negotiated = CACHE_DONTCARE;
+    xns->cache = caching_dontcare;
 
     return (void *)xns;
 }
 
-/*
+/**
  * Create a default directory configuration module.
  */
 
@@ -1330,14 +1369,14 @@ static void *create_xhtml_dir_config(apr_pool_t *p, char *dummy)
 
     xhtml_dir_config *new =
         (xhtml_dir_config *) apr_pcalloc(p, sizeof(xhtml_dir_config));
-    new->active = ACTIVE_DONTCARE;
+    new->active = active_dontcare;
     new->extensions = apr_array_make(p, 5, sizeof(extension_rec));
     new->stars_ignore = -1;
 
     return (void *)new;
 }
 
-/*
+/**
  * Merge configuration info from different directories.
  */
 
@@ -1351,7 +1390,7 @@ static void *merge_xhtml_dir_configs(apr_pool_t *p, void *basev, void *addv)
     extension_rec *item, *list;
     int i;
 
-    if (add->active == ACTIVE_DONTCARE) {
+    if (add->active == active_dontcare) {
         new->active = base->active;
     } else {
         new->active = add->active;
@@ -1380,7 +1419,7 @@ static void *merge_xhtml_dir_configs(apr_pool_t *p, void *basev, void *addv)
     return new;
 }
 
-/*
+/**
  * Initialize the log file, if one is specified.
  */
 
@@ -1416,13 +1455,15 @@ static int init_xhtml_log (apr_pool_t *pconf, apr_pool_t *plog,
     return OK;
 }
 
-/* Apache module declaration. */
+/** Register specific hooks during request processing. */
 
 static void xhtml_register_hooks(apr_pool_t *p)
 {
     ap_hook_post_config(init_xhtml_log, NULL, NULL, APR_HOOK_MIDDLE);
     ap_hook_handler(xhtml_negotiate, NULL, NULL, APR_HOOK_FIRST);
 }
+
+/** Record for registering commands with the Apache 2.0.x server. */
 
 command_rec config_xhtml_cmds[] = {
     AP_INIT_FLAG("XhtmlNegActive", set_xhtml_active, NULL, OR_INDEXES,
@@ -1441,14 +1482,16 @@ command_rec config_xhtml_cmds[] = {
     { NULL }
 };
 
+/** Module declaration for registering hooks into the Apache 2.0.x server. */
+
 module AP_MODULE_DECLARE_DATA xhtml_neg_module =
 {
     STANDARD20_MODULE_STUFF,
-    create_xhtml_dir_config,    /* dir config creater */
-    merge_xhtml_dir_configs,    /* dir config merger */
-    make_xhtml_neg_state,       /* server config */
-    NULL,                       /* merge server configs */
-    config_xhtml_cmds,          /* command table */
-    xhtml_register_hooks,       /* set up other request processing hooks */
+    create_xhtml_dir_config,    /**< dir config creater */
+    merge_xhtml_dir_configs,    /**< dir config merger */
+    make_xhtml_neg_state,       /**< server config */
+    NULL,                       /**< merge server configs */
+    config_xhtml_cmds,          /**< command table */
+    xhtml_register_hooks,       /**< set up other request processing hooks */
 };
 
