@@ -149,10 +149,10 @@ static apr_fileperms_t xfer_perms = APR_OS_DEFAULT;
  * string just to return a length, as per strlen.
  *
  * @param str a string pointer, possibly NULL, to be tested
- * @return non-zero if the pointer is NULL, or points to a zero-length
- * string, otherwise zero
+ * @return a true value if the pointer is NULL, or points to a zero-length
+ * string, otherwise a false value
  */
-#define mod_xhtml_strempty(str) ((((str) == NULL) || (*(str) == '\0')) ? 1 : 0)
+#define mod_xhtml_strempty(str) (((str) == NULL) || (*(str) == '\0'))
 
 /**
  * Enumeration for determining whether processing should be enabled for
