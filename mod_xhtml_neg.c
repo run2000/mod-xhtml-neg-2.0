@@ -1,0 +1,1463 @@
+/* ====================================================================
+ * The Apache Software License, Version 1.1
+ *
+ * Copyright (c) 2000-2004 The Apache Software Foundation.  All rights
+ * reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ *
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ *
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in
+ *    the documentation and/or other materials provided with the
+ *    distribution.
+ *
+ * 3. The end-user documentation included with the redistribution,
+ *    if any, must include the following acknowledgment:
+ *       "This product includes software developed by the
+ *        Apache Software Foundation (http://www.apache.org/)."
+ *    Alternately, this acknowledgment may appear in the software itself,
+ *    if and wherever such third-party acknowledgments normally appear.
+ *
+ * 4. The names "Apache" and "Apache Software Foundation" must
+ *    not be used to endorse or promote products derived from this
+ *    software without prior written permission. For written
+ *    permission, please contact apache@apache.org.
+ *
+ * 5. Products derived from this software may not be called "Apache",
+ *    nor may "Apache" appear in their name, without prior written
+ *    permission of the Apache Software Foundation.
+ *
+ * THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESSED OR IMPLIED
+ * WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+ * OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * DISCLAIMED.  IN NO EVENT SHALL THE APACHE SOFTWARE FOUNDATION OR
+ * ITS CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+ * SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+ * LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF
+ * USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ * ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT
+ * OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ * ====================================================================
+ *
+ * This software consists of voluntary contributions made by many
+ * individuals on behalf of the Apache Software Foundation.  For more
+ * information on the Apache Software Foundation, please see
+ * <http://www.apache.org/>.
+ *
+ * Portions of this software are based upon public domain software
+ * originally written at the National Center for Supercomputing Applications,
+ * University of Illinois, Urbana-Champaign.
+ */
+
+/*
+ * mod_xhtml_neg -- a module to negotiate an appropriate content-type for
+ * XHTML content. Clients that request application/xhtml+xml will be returned
+ * it, other clients will receive text/html for backward compatibility.
+ * Other content types, such as application/xml can be returned to suitable
+ * clients.
+ *
+ * Some special cases for Internet Explorer compatibility were inevitably
+ * introduced. See XhtmlNegStarsIgnore directive.
+ *
+ * Specs followed include RFC 2616, RFC 3023, RFC 3236.
+ * Also deals with issues contained in RFC 2854.
+ *
+ * From http://www.w3.org/2003/01/xhtml-mimetype/content-negotiation
+ * Etags should be unique for each content-type returned. This is done by
+ * adding our own suffix to Etag headers when a negotiation is successful.
+ *
+ * Author: Nicholas Cull <run2000@users.sourceforge.net>
+ * Date: 1 March 2004
+ *
+ * Version history:
+ *
+ * 0.5 Basic handling of Accept header
+ * 0.6 Added charset handling
+ * 0.7 Added profile handling, fixed up default charset for text/xml
+ * 0.8 First public release.
+ * 0.9 ETag handled correctly for different content types.
+ *
+ * Directives:
+ *
+ * XhtmlNegActive Is this module enabled? Defaults to no.
+ * XhtmlNegLog  A file name for an output log file
+ * XhtmlNegTypes A file extension followed by one or more matching
+ *               content-type strings
+ * XhtmlNegStarsIgnore The number of stars in an Accept header which should
+ *                     be ignored if we match them
+ * XhtmlNegCache Should negotiated HTTP 1.0 requests be cacheable?
+ *               Defaults to no
+ */
+
+#include "apr.h"
+#include "apr_strings.h"
+#include "apr_lib.h"
+
+#define APR_WANT_STRFUNC
+#include "apr_want.h"
+
+#include "ap_config.h"
+#include "httpd.h"
+#include "http_config.h"
+#include "http_request.h"
+#include "http_protocol.h"
+#include "http_core.h"
+#include "http_log.h"
+
+static int xfer_flags = (O_WRONLY | O_APPEND | O_CREAT);
+#if defined(OS2) || defined(WIN32) || defined(NETWARE)
+/* OS/2 dosen't support users and groups */
+static mode_t xfer_mode = (S_IREAD | S_IWRITE);
+#else
+static mode_t xfer_mode = (S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
+#endif
+
+/* #define MOD_XHTML_NEG_DEBUG 1 */
+#define DEFAULT_CHARSET_NAME "iso-8859-1"
+#define DEFAULT_TEXT_XML_CHARSET "us-ascii"
+
+#define ACTIVE_ON       1
+#define ACTIVE_OFF      0
+#define ACTIVE_DONTCARE 2
+
+#define CACHE_ON        1
+#define CACHE_OFF       0
+#define CACHE_DONTCARE  2
+
+module AP_MODULE_DECLARE_DATA xhtml_neg_module;
+
+typedef struct {
+    char *fname;          /* Name of the log file we write to, if any */
+    apr_file_t *log_fd;   /* File descriptor of the log file */
+    int cache_negotiated; /* Flag to caching negotiated content in HTTP 1.0 */
+} xhtml_neg_state;
+
+typedef struct {
+    int active;                 /* Is the module active for this directory? */
+    apr_array_header_t *extensions;   /* An array of extension_rec records */
+    int stars_ignore;           /* How many content-type stars before
+                                   we ignore */
+} xhtml_dir_config;
+
+/*
+ * Record of available info on a media type specified by the client
+ * (we also use 'em for encodings and languages)
+ */
+
+typedef struct {
+    char *name;                 /* MUST be lowercase */
+    float q_value;              /* Quality value, from 0 to 1. */
+    char *charset;              /* for content-type only */
+    char *profile;              /* The XHTML profile, as per RFC 3236 */
+    int stars;                  /* How many stars in this accept name? */
+    char *hashcode;
+} accept_rec;
+
+/*
+ * Record the maps a file extension to zero or more content-types. The content
+ * types themselves are stored as an array of accept_rec records.
+ */
+
+typedef struct {
+    char *extension;             /* Filename extension */
+    apr_array_header_t *content_types; /* Array of content accept headers */
+} extension_rec;
+
+/* String utility functions start here. */
+
+/*
+ * Utility functions for strings, since we can't rely on these functions being
+ * included.
+ */
+
+/*
+ * Test whether a string is empty without having to do a full scan of the
+ * string just to return a length, as per strlen.
+ *
+ * Todo: could macro-ise this function.
+ */
+
+static int mod_xhtml_strempty( const char *str ) {
+    return (( str == NULL ) || ( str[0] == '\0' )) ? 1 : 0;
+}
+
+/*
+ * Re-implement strlen, since relying on it being included somewhere along
+ * the way appears to be unsafe.
+ */
+
+static int mod_xhtml_strlen( const char *str ) {
+   int len = 0;
+
+   if( str == NULL ) {
+       return len;
+   }
+
+   while( str[len] != '\0' ) {
+      len++;
+   }
+
+   return len;
+}
+
+/*
+ * Compare one string against another in a case-sensitive manner.
+ */
+
+static int mod_xhtml_strcmp( const char *str1, const char *str2 ) {
+   int offset = 0;
+   char ch1, ch2;
+   int diff;
+
+   /* Special case for either string being NULL. */
+   if( str1 == NULL ) {
+      if( str2 == NULL ) {
+          return 0;
+      }
+      return -1;
+   } else if( str2 == NULL ) {
+      return 1;
+   }
+
+   while( 1 ) {
+      ch1 = str1[ offset ];
+      ch2 = str2[ offset ];
+      diff = ch2 - ch1;
+      if( diff ) {
+         return diff;
+      }
+      /* Return if we encounter end-of-string. */
+      if( ch1 == '\0' ) {
+         return 0;
+      }
+      offset++;
+   }
+}
+
+/*
+ * Compare one string against another in a case-insensitive manner.
+ */
+
+static int mod_xhtml_stricmp( const char *str1, const char *str2 ) {
+   int offset = 0;
+   char ch1, ch2;
+   int diff;
+
+   /* Special case for either string being NULL. */
+   if( str1 == NULL ) {
+      if( str2 == NULL ) {
+          return 0;
+      }
+      return -1;
+   } else if( str2 == NULL ) {
+      return 1;
+   }
+
+   while( 1 ) {
+      ch1 = str1[ offset ];
+      ch2 = str2[ offset ];
+
+      /* Set both characters to lowercase (ASCII) if necessary. */
+      if(( ch1 >= 65 ) && ( ch1 <= 90 )) {
+         ch1 += 32;
+      }
+      if(( ch2 >= 65 ) && ( ch2 <= 90 )) {
+         ch2 += 32;
+      }
+
+      diff = ch2 - ch1;
+      if( diff ) {
+         return diff;
+      }
+      /* Return if we encounter end-of-string. */
+      if( ch1 == '\0' ) {
+         return 0;
+      }
+      offset++;
+   }
+}
+
+/*
+ * Compare strings up to a specified limit in a case-sensitive manner.
+ * If a NULL byte is encountered, finish comparing at that character.
+ */
+
+static int mod_xhtml_strncmp( const char *str1, const char *str2,
+                              const int len ) {
+   int offset = 0;
+   char ch1, ch2;
+   int diff;
+
+   /* Special case for either string being NULL. */
+   if( str1 == NULL ) {
+      if( str2 == NULL ) {
+          return 0;
+      }
+      return -1;
+   } else if( str2 == NULL ) {
+      return 1;
+   }
+
+   while( offset < len ) {
+      ch1 = str1[ offset ];
+      ch2 = str2[ offset ];
+      diff = ch2 - ch1;
+      if( diff ) {
+         return diff;
+      }
+      /* Allow early return if we encounter end-of-string. */
+      if( ch1 == '\0' ) {
+         return 0;
+      }
+      offset++;
+   }
+   return 0;
+}
+
+/*
+ * Compare strings up to a specified limit in a case-insensitive manner.
+ * If a NULL byte is encountered, finish comparing at that character.
+ */
+
+static int mod_xhtml_strnicmp( const char *str1, const char *str2,
+                               const int len ) {
+   int offset = 0;
+   char ch1, ch2;
+   int diff;
+
+   /* Special case for either string being NULL. */
+   if( str1 == NULL ) {
+      if( str2 == NULL ) {
+          return 0;
+      }
+      return -1;
+   } else if( str2 == NULL ) {
+      return 1;
+   }
+
+   while( offset < len ) {
+      ch1 = str1[ offset ];
+      ch2 = str2[ offset ];
+
+      /* Set both characters to lowercase (ASCII) if necessary. */
+      if(( ch1 >= 65 ) && ( ch1 <= 90 )) {
+         ch1 += 32;
+      }
+      if(( ch2 >= 65 ) && ( ch2 <= 90 )) {
+         ch2 += 32;
+      }
+
+      diff = ch2 - ch1;
+      if( diff ) {
+         return diff;
+      }
+      /* Allow early return if we encounter end-of-string. */
+      if( ch1 == '\0' ) {
+         return 0;
+      }
+      offset++;
+   }
+   return 0;
+
+}
+
+/*
+ * Determines if the given string end with the given suffix. Case matching
+ * can be enabled or disabled.
+ */
+
+static int mod_xhtml_strendswith( const char *reference, const char *suffix,
+                        const int casecompare ) {
+    int ref_length;
+    int suffix_length;
+    const char *startpos;
+
+    if(( reference == NULL ) || ( suffix == NULL )) {
+        return 0;
+    }
+
+    ref_length = mod_xhtml_strlen( reference );
+    suffix_length = mod_xhtml_strlen( suffix );
+
+    /** Is the reference string at least as long as the suffix? */
+    if( ref_length < suffix_length ) {
+        return 0;
+    }
+
+    startpos = reference + ( ref_length - suffix_length );
+
+    if( casecompare ) {
+        if( mod_xhtml_strncmp( startpos, suffix, suffix_length ) == 0 ) {
+            return 1;
+        }
+    } else {
+        if( mod_xhtml_strnicmp( startpos, suffix, suffix_length ) == 0 ) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+/*
+ * Given an array of extension_rec records, find one with the given file
+ * extension. If a match is found, return the extension_rec, otherwise
+ * return NULL.
+ */
+
+static extension_rec *find_extension( apr_array_header_t *extensions,
+                                      const char *ext )
+{
+    extension_rec *list, *item;
+    int i;
+
+    if(( extensions == NULL ) || ( extensions->nelts == 0 )) {
+        return NULL;
+    }
+
+    /*
+     * Relying on locality of reference, an extension is most likely to be
+     * the last item in the array. On that basis, scan backwards.
+     */
+    list = (extension_rec*) extensions->elts;
+    for( i = extensions->nelts - 1; i >= 0; --i ) {
+        item = &list[ i ];
+        if( mod_xhtml_stricmp( item->extension, ext ) == 0 ) {
+            return item;
+        }
+    }
+    return NULL;
+}
+
+/*
+ * Count the number of stars in an Accept content header. This helps determine
+ * priority in case of a tie in q-value priorities.
+ */
+
+static int count_stars(const char *content_type) {
+    int stars = 0;
+    int offset = 0;
+
+    if( content_type == NULL ) {
+        return 0;
+    }
+
+    while( content_type[ offset ] != '\0' ) {
+        if( content_type[ offset ] == '*' ) {
+            stars++;
+        }
+        offset++;
+    }
+    return stars;
+}
+
+/*
+ * Reconstruct the original content-type, if required due to special "charset"
+ * values. Normally the content-type will be a plain string without charset
+ * encoding. In these cases, just return the content-type without modification.
+ * In the case where we also have a charset entry, have to create the full
+ * content-type string.
+ *
+ * Todo: should we send the "profile" parameter as well?
+ */
+
+static char *reconstruct_content_type( apr_pool_t *p, accept_rec *content_rec )
+{
+    if(( content_rec == NULL ) || ( content_rec->name == NULL )) {
+        return NULL;
+    }
+
+    /* If we have a content-type, but no charset, return the original
+     * content-type string. */
+    if( mod_xhtml_strempty( content_rec->charset )) {
+        return content_rec->name;
+    }
+
+    /* If we have a charset and a content-type, recreate the full string. */
+    return apr_pstrcat( p, content_rec->name, "; charset=",
+                       content_rec->charset, NULL );
+}
+
+/*
+ * Make a simple hash code for the given accept_rec structure. This allows
+ * us to generate unique Etags for accepted content-types. The Etag
+ * consists of two simple values, the length of the interesting data,
+ * and a simple hash of each character. These are then represented as
+ * two hyphen separated, zero padded hexadecimal numbers.
+ *
+ * The data that we use to generate the hash is the content-type and charset,
+ * concatenated as one long string.
+ *
+ * Todo:
+ * If the content-type returned ever includes the "profile" parameter,
+ * include it as part of the hash code.
+ */
+
+static void make_etag_hashcode( apr_pool_t *p, accept_rec *rec )
+{
+    char *data;
+    unsigned long hash;
+    int len, i;
+
+    data = apr_pstrcat( p, rec->name, rec->charset, NULL );
+    len = mod_xhtml_strlen( data );
+    hash = 7;
+
+    /* Note that we use a multiplier of 128 rather than 256 since HTTP
+     * headers are only guaranteed 7-bit US-ASCII safe.
+     */
+    for( i = 0; i < len; i++ ) {
+        hash = hash * 128 + data[ i ];
+    }
+
+    rec->hashcode = apr_psprintf(p, "\"%02x-%08lx\"",
+                               len, (unsigned long) hash);
+}
+
+/*
+ * Merge vlist_validators from different modules. This code is adapted
+ * from code in http_protocol.c in the Apache 1.3 core.
+ */
+
+static char *merge_validators(apr_pool_t *p, char *old_variant, char *new_variant)
+{
+    char *etag;
+    int old_weak, new_weak;
+
+    if (mod_xhtml_strempty(old_variant)) {
+        etag = new_variant;
+    } else if (mod_xhtml_strempty(new_variant)) {
+        etag = old_variant;
+    } else {
+        /* Merge any two vlist entries: one from any previous module, and
+         * one from the current module. This merging makes revalidation
+         * somewhat safer, ensures that caches which can deal with
+         * Vary will (eventually) be updated if the set of variants is
+         * changed, and is also a protocol requirement for transparent
+         * content negotiation.
+         */
+
+        /* if the variant list validator is weak, we make the whole
+         * structured etag weak.  If we would not, then clients could
+         * have problems merging range responses if we have different
+         * variants with the same non-globally-unique strong etag.
+         */
+
+        old_weak = (old_variant[0] == 'W');
+        new_weak = (new_variant[0] == 'W');
+
+        /* merge old and new variant_etags into a structured etag */
+        old_variant[strlen(old_variant) - 1] = '\0';
+        if (new_weak)
+            new_variant += 3;
+        else
+            new_variant++;
+
+        if((old_weak == 0) && (new_weak != 0)) {
+            etag = apr_pstrcat(p, "W/", old_variant, ";", new_variant, NULL);
+        } else {
+            etag = apr_pstrcat(p, old_variant, ";", new_variant, NULL);
+        }
+    }
+
+    return etag;
+}
+
+
+/*
+ * For a given filename, scan through an array of extension_rec records
+ * until we find a match. The first match wins. If no match is found,
+ * NULL is returned.
+ */
+
+static extension_rec *get_extension_for_filename( apr_array_header_t *extensions,
+        const char *filename )
+{
+    extension_rec *list, *item;
+    int i;
+
+    list = (extension_rec *)extensions->elts;
+    for(i = 0; i < extensions->nelts; i++) {
+        item = &list[ i ];
+        if( mod_xhtml_strendswith( filename, item->extension, 0 )) {
+            return item;
+        }
+    }
+    return NULL;
+}
+
+/*
+ * Following code modified from mod_negotiate.c
+ *
+ * Get a single mime type entry --- one media type and parameters;
+ * enter the values we recognize into the argument accept_rec
+ */
+
+static const char *get_entry(apr_pool_t *p, accept_rec *result,
+                             const char *accept_line)
+{
+    result->q_value = 1.0f;
+    result->charset = "";
+    result->profile = "";
+    result->stars = 0;
+    result->hashcode = "";
+
+    /*
+     * Note that this handles what I gather is the "old format",
+     *
+     *    Accept: text/html text/plain moo/zot
+     *
+     * without any compatibility kludges --- if the token after the
+     * MIME type begins with a semicolon, we know we're looking at parms,
+     * otherwise, we know we aren't.  (So why all the pissing and moaning
+     * in the CERN server code?  I must be missing something).
+     */
+
+    result->name = ap_get_token(p, &accept_line, 0);
+    ap_str_tolower(result->name);     /* You want case-insensitive,
+                                       * you'll *get* case-insensitive.
+                                       */
+
+    while (*accept_line == ';') {
+        /* Parameters ... */
+
+        char *parm;
+        char *cp;
+        char *end;
+
+        ++accept_line;
+        parm = ap_get_token(p, &accept_line, 1);
+
+        /* Look for 'var = value' --- and make sure the var is in lcase. */
+
+        for (cp = parm; (*cp && !apr_isspace(*cp) && *cp != '='); ++cp) {
+            *cp = apr_tolower(*cp);
+        }
+
+        if (!*cp) {
+            continue;           /* No '='; just ignore it. */
+        }
+
+        *cp++ = '\0';           /* Delimit var */
+        while (*cp && (apr_isspace(*cp) || *cp == '=')) {
+            ++cp;
+        }
+
+        if (*cp == '"') {
+            ++cp;
+            for (end = cp;
+                 (*end && *end != '\n' && *end != '\r' && *end != '\"');
+                 end++);
+        } else {
+            for (end = cp; (*end && !apr_isspace(*end)); end++);
+        }
+        if (*end) {
+            *end = '\0';        /* strip ending quote or return */
+        }
+        ap_str_tolower(cp);
+
+        if (parm[0] == 'q'
+            && (parm[1] == '\0' || (parm[1] == 's' && parm[2] == '\0'))) {
+            result->q_value = (float)atof(cp);
+        }
+        else if (mod_xhtml_strcmp(parm, "charset") == 0) {
+            result->charset = cp;
+        }
+        else if (mod_xhtml_strcmp(parm, "profile") == 0) {
+            result->profile = cp;
+        }
+    }
+
+    if (*accept_line == ',') {
+        ++accept_line;
+    }
+
+    /* Count stars to determine how specific the match is. */
+    result->stars = count_stars( result->name );
+
+    return accept_line;
+}
+
+/*
+ * Dealing with Accept header lines ...
+ *
+ * The Accept request header is handled by do_accept_line() - it has the
+ * basic structure of a list of items of the format:
+ *
+ *    name; q=N; charset=TEXT; profile="URL"
+ *
+ * Since this header is very similar in structure to the Accept-Charset
+ * request header, we can reuse the parsing in get_entry.
+ *
+ * The profile parameter was added to handle section 8 of RFC 3236.
+ * These probably won't appear at an origin server, but we handle
+ * them explicitly if they do.
+ */
+
+static apr_array_header_t *do_accept_line(apr_pool_t *p, const char *accept_line)
+{
+    apr_array_header_t *accept_recs;
+
+    if (accept_line == NULL) {
+        return NULL;
+    }
+
+    accept_recs = apr_array_make(p, 40, sizeof(accept_rec));
+
+    while (*accept_line) {
+        accept_rec *new = (accept_rec *) apr_array_push(accept_recs);
+        accept_line = get_entry(p, new, accept_line);
+    }
+
+    return accept_recs;
+}
+
+/*
+ * Deal explicitly with Accept-Charset headers. There is an extra record
+ * inserted when neither "*" nor "ISO-8859-1" are mentioned.
+ */
+
+static apr_array_header_t *do_accept_charset_line(apr_pool_t *p,
+        const char *accept_charset_line)
+{
+    apr_array_header_t *accept_recs;
+    accept_rec *list, *item;
+    int star_found, iso8859_found, i;
+
+    if (accept_charset_line == NULL) {
+        return NULL;
+    }
+
+    accept_recs = apr_array_make(p, 40, sizeof(accept_rec));
+    star_found = 0;
+    iso8859_found = 0;
+
+    /* Scan all the accept_recs items for a name of "ISO-8859-1" (case
+     * insensitive). If there are no matching records, construct one with
+     * a q value of "1", as per section 14.2 of the HTTP 1.1 spec (RFC 2616).
+     * Also have to take into account whether "*" is present (this point is
+     * not so clear in the spec).
+     */
+    while (*accept_charset_line) {
+        accept_rec *new = (accept_rec *) apr_array_push(accept_recs);
+        accept_charset_line = get_entry(p, new, accept_charset_line);
+
+        if( new->stars > 0 ) {
+            star_found++;
+        } else if( mod_xhtml_stricmp( new->name, DEFAULT_CHARSET_NAME )
+                == 0 ) {
+            iso8859_found++;
+        }
+    }
+
+    /** Merge new file extensions into new array */
+    if(( star_found == 0 ) && ( iso8859_found == 0 )) {
+        /* Add new default iso-8859-1 entry to the array with quality of 1. */
+        accept_rec *new = (accept_rec *) apr_array_push(accept_recs);
+        new->name = DEFAULT_CHARSET_NAME;
+        new->q_value = 1.0f;
+        new->charset = "";
+        new->profile = "";
+        new->stars = 0;
+        new->hashcode = "";
+    }
+
+    return accept_recs;
+}
+
+/*
+ * Look for a matching charset within the given array of accept_recs. If we
+ * find a match, return the corresponding q value, otherwise return 0.0.
+ */
+
+static float charsets_match( apr_array_header_t *accept_charsets,
+                             char *content_charset )
+{
+    accept_rec *list, *item;
+    int i;
+    float default_q = 0.0f;
+
+    /* An empty Accept-Charset header means the client accepts anything. */
+    if(( accept_charsets == NULL ) || ( accept_charsets->nelts == 0 )) {
+        return 1.0f;
+    }
+
+    list = (accept_rec*)accept_charsets->elts;
+    for (i = 0; i < accept_charsets->nelts; ++i) {
+        item = &list[i];
+        if( item->stars > 0 ) {
+            default_q = item->q_value;
+        } else if( mod_xhtml_stricmp( item->name, content_charset ) == 0 ) {
+            return item->q_value;
+        }
+    }
+    return default_q;
+}
+
+/**
+ * Determine a given content_type record matches the criteria of the given
+ * content_accept record. Returns a quality value for the given variables.
+ *
+ * First, check whether names match, depending on whether any stars are
+ * present in the content_accept record. If the first character is a star,
+ * then we assume its a total wildcard match. Otherwise, look for the major
+ * content-type only.
+ *
+ * Once we match based on names, check whether a charset is present in the
+ * content_acceptrecord. If so, need to match charsets exactly. Otherwise,
+ * no further check is needed, and we can return true immediately.
+ *
+ * The quality value returned is a straight multiplication of all the q-values
+ * the went into determining the result: the q value from the config file
+ * (if any was specified), the q value of the Accept content-type header, and
+ * the q value of the Accept-Charset header. Where no q-value is specified,
+ * the value "1.0" is used.
+ */
+
+static float types_match( accept_rec *content_type,
+                        accept_rec *content_accept,
+                        apr_array_header_t *accept_charsets )
+{
+    int offset = 0;
+    char *content_charset;
+    char *accept_profile, *content_profile;
+    float charset_q, accept_q, server_q;
+
+    if( content_accept->stars == 0 ) {
+        /* Match based on exact name match
+          (remember, both lowercase by now). */
+       if( mod_xhtml_strcmp( content_accept->name, content_type->name )
+               != 0 ) {
+           return 0.0f;
+       }
+    } else {
+        if( content_accept->name[0] == '*' ) {
+            /* Assume total wildcard match, so no need to look further. */
+        } else {
+            /* Have to do match based on major content-type only. */
+            while( content_accept->name[offset] != '\0' ) {
+               if ( content_accept->name[offset++] == '/' ) {
+                   break;
+               }
+            }
+            if( mod_xhtml_strncmp( content_accept->name,
+                          content_type->name, offset ) != 0 ) {
+                return 0.0f;
+            }
+        }
+    }
+
+    /* We found a matching content-type. Now compare profiles and charsets. */
+    accept_q = content_accept->q_value;
+    server_q = content_type->q_value;
+
+    /* Check for "profile" optional parameter. */
+    content_profile = content_type->profile;
+    accept_profile = content_accept->profile;
+
+    if( mod_xhtml_strempty( accept_profile ) ) {
+        /* Accept profile is specified in the request. */
+        if( ! mod_xhtml_strempty( content_profile )) {
+            /* Accept header specifies a profile, but server does not.
+             * Have to reject. (RFC 3236 doesn't specify a default.)
+             *
+             * Note that although origin servers don't have to specify
+             * a profile, the solution would be to specify the particular
+             * profile with a q value of 1.0, and a generic XHTML
+             * response without a profile and a (possibly) lower q value.
+             * This can happen at either the client or server end.
+             */
+            return 0.0f;
+        }
+    } else if( ! mod_xhtml_strempty( content_profile )) {
+        /* Both client and server specify profiles. Look for match.
+         * Note that we have to use case-sensitive matching, since the
+         * profile string is typically a URL.
+         */
+        if( mod_xhtml_strcmp( content_profile, accept_profile ) != 0 ) {
+            /* Profile parameters are different. Reject. */
+            return 0.0f;
+        }
+    }
+
+    /* Step 1 is to set a default content-type for the response. If none
+     * was specified in the content-type, set it to "iso-8859-1" or
+     * "US-ASCII".
+     */
+    content_charset = content_type->charset;
+    if( mod_xhtml_strempty( content_charset )) {
+        /* Sigh... RFC 3023 comes into play here. For most content-types
+         * RFC 2616 specifies the default character set should be
+         * ISO-8859-1 unless specifically overridden by the charset parameter.
+         * For the content-types "text/xml" and
+         * "text/xml-external-parsed-entity" section 3.6 of RFC 3023
+         * say US-ASCII must be assumed, and explicitly overrides RFC 2616.
+         * See also example 8.5 of RFC 3023.
+         */
+        if( mod_xhtml_strnicmp( content_type->name, "text/xml", 8 ) == 0 ) {
+            content_charset = DEFAULT_TEXT_XML_CHARSET;
+        } else {
+            content_charset = DEFAULT_CHARSET_NAME;
+        }
+    }
+
+    if( mod_xhtml_strempty( content_accept->charset )) {
+        /* Accept header says we accept anything. Have to check for
+         * Accept-Charset also.
+         */
+        charset_q = charsets_match( accept_charsets, content_charset );
+        return accept_q * charset_q * server_q;
+
+    } else if( mod_xhtml_stricmp( content_charset, content_accept->charset )
+             == 0 ) {
+        /* Accept "charset" parameter is non-empty, compare on given charset.
+         * Note that the content_accept q value here covers both the
+         * content-type and the charset value.
+         */
+        return accept_q * server_q;
+    }
+
+    return 0.0f;
+}
+
+/*
+ * Implements the best match algorithm for a given Accept header, possible
+ * content-type headers and an optional default content-type in the event of
+ * a star-slash-star match.
+ */
+
+static accept_rec *best_match(apr_array_header_t *accept_type,
+                 apr_array_header_t *content_type, apr_array_header_t *accept_charset,
+                 int stars_to_match, xhtml_neg_state *xns)
+{
+    float best_q = 0.0f;
+    int best_stars = 10;
+    int curr_stars;
+    accept_rec *best_type = NULL;
+    accept_rec *curr_accept, *curr_content;
+    accept_rec *list_accept, *list_content;
+    int i, j;
+    float curr_q;
+    char *logmessage;
+    apr_size_t logsize;
+
+    /* Deal with silly null pointers when Accept: header is empty */
+    if((content_type == NULL) || (accept_type == NULL)) {
+        return NULL;
+    }
+
+    /* Set up default star matching if none is specified in the
+       config file. */
+    if( stars_to_match < 0 ) {
+        stars_to_match = 2;
+    }
+
+    /* This is a nasty, icky, order n times m algorithm. For each entry in the
+     * content_type array, look through the accept_type array looking for
+     * a match. If a match is found, we check best-q and best-stars to see if
+     * the match is better than the one we have currently (higher q is better,
+     * fewer stars are better). If the current match is superior, update
+     * best_q, best_stars, and best_type records. In the case of a tie, the
+     * existing record wins.
+     *
+     * This is also the place where we test for our limit on the number of
+     * stars. We have to do it here because a star-slash-star match could
+     * result in a high q value but fail the star limit test, while another
+     * match could have a lower q value while passing the star limit test.
+     *
+     * At the end, if no suitable match was found, return the default type.
+     * To the caller, this is indicated by a NULL result being returned.
+     */
+    list_content = (accept_rec*)content_type->elts;
+    for (i = 0; i < content_type->nelts; ++i) {
+        curr_content = &list_content[i];
+
+        list_accept = (accept_rec*)accept_type->elts;
+        for (j = 0; j < accept_type->nelts; ++j) {
+            curr_accept = &list_accept[j];
+            curr_stars = curr_accept->stars;
+            curr_q = types_match( curr_content, curr_accept, accept_charset );
+
+#ifdef MOD_XHTML_NEG_DEBUG
+
+            if(( curr_q > 0.0f ) && ( xns->log_fd != NULL )) {
+                logmessage = apr_pstrcat(p,
+                        "q_value found: ",
+                        reconstruct_content_type(p, curr_content),
+                        "\n", NULL);
+                logsize = mod_xhtml_strlen( logmessage );
+
+                apr_file_write(xns->log_fd, logmessage, &logsize);
+            }
+#endif
+
+            if((( curr_q > best_q ) && ( curr_stars < stars_to_match )) ||
+                  (( curr_q == best_q ) && ( curr_stars < best_stars ))) {
+                best_q = curr_q;
+                best_stars = curr_stars;
+                best_type = curr_content;
+            }
+        }
+    }
+
+    /* If the best quality is 0, the client is rejecting our negotiated
+     * content type, so return NULL.
+     */
+    if( best_q == 0.0f ) {
+        best_type = NULL;
+    }
+
+    /* Return the reconstructed content-type header. */
+    return best_type;
+}
+
+/*
+ * For HTTP 1.1 responses, where the content has been modified based on HTTP
+ * request headers, need to set the Vary header to name the headers that the
+ * variation was based on. For some requests, this cannot be determined by
+ * headers alone, and a "*" needs to be sent instead.
+ *
+ * Here we first check any existing Vary header for the presence of a "*".
+ * If "Vary: *" exists, return it unaltered. Otherwise, we need to merge two
+ * new tokens: "Accept" and "Accept-Charset".
+ */
+
+static void set_vary_header(request_rec *r)
+{
+    apr_table_t *hdrs = r->headers_out;
+    const char *vary = apr_table_get(hdrs, "Vary");
+
+    if( vary == NULL )  {
+        apr_table_setn( hdrs, "Vary", "Accept, Accept-Charset" );
+        return;
+    }
+
+    /* Look for "Vary: *" header. */
+    if( count_stars( vary ) > 0 ) {
+        return;
+    }
+
+    apr_table_mergen( hdrs, "Vary", "Accept, Accept-Charset" );
+}
+
+/*
+ * The actual content-negotiation phase of this module goes here...
+ */
+
+int xhtml_negotiate(request_rec *r)
+{
+    apr_array_header_t *extensions, *accept_types, *accept_charsets, *content_types;
+    const char *content_accept, *accept_charset;
+    char *filename, *extension, *logmessage;
+    apr_size_t logsize;
+    xhtml_dir_config *conf;
+    xhtml_neg_state *xns;
+    extension_rec *item;
+    apr_table_t *hdrs;
+    accept_rec *result_rec;
+
+    conf = (xhtml_dir_config *) ap_get_module_config(
+            r->per_dir_config, &xhtml_neg_module);
+
+    xns = ap_get_module_config (r->server->module_config, &xhtml_neg_module);
+
+    if (conf == NULL) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                    "internal error -- no configuration: mod_xhtml_neg.c");
+        return HTTP_INTERNAL_SERVER_ERROR;
+    };
+
+    /* Return OK if either active isn't ON, or stars_ignore is 0. */
+    if( conf->active != ACTIVE_ON ) {
+        return OK;
+    }
+
+    if( conf->stars_ignore == 0 ) {
+        return OK;
+    }
+
+    /* Only service requests for GET or HEAD methods. */
+    if( r->method_number != M_GET ) {
+        return OK;
+    }
+
+    /* This module is concerned with rewriting Content-Type, and adding a Vary
+     * header. For HTTP 0.9, neither of these functions are relevant.
+     */
+    if( r->assbackwards ) {
+         return OK;
+    }
+
+    /* Retrieve the HTTP request headers table. */
+    hdrs = r->headers_in;
+    if( hdrs == NULL ) {
+        return OK;
+    }
+
+    /* If for some reason there's no filename, return. */
+    filename = r->filename;
+    if( mod_xhtml_strempty( filename )) {
+        return OK;
+    }
+
+    /* See if we can find the given file extension in the extensions array, */
+    extensions = conf->extensions;
+    extension = NULL;
+    content_types = NULL;
+
+    /* Find a matching extension for the given filename. */
+    item = get_extension_for_filename( extensions, filename );
+    if( item != NULL ) {
+        extension = item->extension;
+        content_types = item->content_types;
+    } else {
+       return OK;
+    }
+
+    /* Do some logging... */
+    if( xns->log_fd != NULL ) {
+        logmessage = apr_pstrcat(r->pool,
+                "Filename is ", filename, "\n",
+                "File extension found -- ", extension, "\n", NULL );
+        logsize = mod_xhtml_strlen( logmessage );
+        apr_file_write(xns->log_fd, logmessage, &logsize );
+    }
+
+    /* Look up "accept" encoding header. */
+    content_accept = apr_table_get(hdrs, "Accept");
+    accept_charset = apr_table_get(hdrs, "Accept-Charset");
+
+    /* More logging... */
+    if( xns->log_fd != NULL ) {
+        logmessage = apr_pstrcat(r->pool,
+                "Content accept is: ",
+                (content_accept ? content_accept : ""), "\n",
+                "Accept charset is: ",
+                (accept_charset ? accept_charset : ""), "\n",
+                NULL);
+
+        logsize = mod_xhtml_strlen( logmessage );
+        apr_file_write(xns->log_fd, logmessage, &logsize );
+    }
+
+    /* Translate into content arrays. */
+    accept_types = do_accept_line(r->pool, content_accept);
+    accept_charsets = do_accept_charset_line(r->pool, accept_charset);
+
+    /* Find accept_rec of best result, if any. */
+    result_rec = best_match( accept_types, content_types,
+                             accept_charsets, conf->stars_ignore,
+                             xns );
+
+    if( result_rec != NULL ) {
+        /* Construct a "suffix" for the ETag, and make sure it gets
+         * appended to the ETag that would normally be returned
+         * by Apache.
+         */
+        r->vlist_validator = merge_validators( r->pool, r->vlist_validator,
+                                               result_rec->hashcode );
+        r->content_type = reconstruct_content_type( r->pool, result_rec );
+
+        if( xns->log_fd != NULL ) {
+            logmessage = apr_pstrcat(r->pool,
+                    "Best content-type: ", r->content_type, "\n",
+                    "New validator is: ", r->vlist_validator, "\n",
+                    NULL );
+            logsize = mod_xhtml_strlen( logmessage );
+            apr_file_write(xns->log_fd, logmessage, &logsize );
+        }
+    } else if( xns->log_fd != NULL ) {
+        logmessage = "No matching content-type found, default used.\n";
+        logsize = mod_xhtml_strlen( logmessage );
+        apr_file_write(xns->log_fd, logmessage, &logsize);
+    }
+
+    /* Note that whether or not this module successfully identifies
+     * a negotiated response, we should always send the appropriate
+     * Vary or cache-control response.
+     */
+    if(r->proto_num < HTTP_VERSION(1,1)) {
+        /* Really shouldn't cache responses for HTTP 1.0 or earlier.
+         * Similarly to mod_negotiate, we make it configurable.
+         */
+        if( xns->cache_negotiated != CACHE_ON ) {
+            r->no_cache = 1;
+        }
+    } else {
+        set_vary_header(r);
+    }
+
+    return OK;
+}
+
+
+/* All Apache configuration file code goes here... */
+
+/*
+ * Is this module active for the given directory.
+ */
+
+static const char *set_xhtml_active(cmd_parms *cmd,
+                                    void *in_dir_config, int arg)
+{
+    xhtml_dir_config *dir_config = (xhtml_dir_config *)dir_config;
+
+    /* If we're here at all it's because someone explicitly
+     * set the active flag
+     */
+    if ( arg ) {
+        dir_config->active = ACTIVE_ON;
+    } else {
+        dir_config->active = ACTIVE_OFF;
+    }
+    return NULL;
+}
+
+/*
+ * Set whether HTTP 1.0 caching should be allowed. Default to "no" unless
+ * specifically overridden.
+ */
+
+static const char *set_xhtml_cache_negotiated(cmd_parms *cmd, void *dummy,
+                                              int arg)
+{
+    xhtml_neg_state *xns;
+
+    xns = ap_get_module_config (cmd->server->module_config,
+                                &xhtml_neg_module);
+
+    if( arg ) {
+        xns->cache_negotiated = CACHE_ON;
+    } else {
+        xns->cache_negotiated = CACHE_OFF;
+    }
+}
+
+/*
+ * Add content types for the given file extension.
+ */
+
+static const char *add_xhtml_type(cmd_parms *cmd, void *in_dir_config,
+                                  const char *ext, const char *type)
+{
+    extension_rec *rec;
+    accept_rec *new;
+    xhtml_dir_config *dir_config = (xhtml_dir_config *)in_dir_config;
+    char *content_type = apr_pstrdup( cmd->pool, type );
+
+/* Probably don't want this bit... */
+/*
+    if (*ext == '.')
+        ++ext;
+*/
+
+    ap_str_tolower(content_type);
+
+    rec = find_extension( dir_config->extensions, ext );
+    if( rec == NULL ) {
+        rec = (extension_rec *) apr_array_push(dir_config->extensions);
+        rec->extension = apr_pstrdup( cmd->pool, ext );
+        rec->content_types = apr_array_make( cmd->pool, 10,
+                                            sizeof( accept_rec ));
+    }
+
+    new = (accept_rec *) apr_array_push( rec->content_types );
+    get_entry( cmd->pool, new, content_type );
+    make_etag_hashcode( cmd->pool, new );
+
+    return NULL;
+}
+
+/*
+ * Note the minimun number of stars in an Accept token that should be
+ * ignored when performing negotiation.
+ */
+
+static const char *add_xhtml_ignore(cmd_parms *cmd, void *in_dir_config,
+                                    const char *stars)
+{
+    xhtml_dir_config *dir_config = (xhtml_dir_config *)in_dir_config;
+    int ignore_stars = 2;
+
+    if( stars != NULL ) {
+        ignore_stars = atoi(stars);
+        if(( ignore_stars < 0 ) || ( ignore_stars > 3 )) {
+            return apr_pstrcat(cmd->pool,
+                    "XhtmlNegStarsIgnore ", stars,
+                    " number of stars out of bounds", NULL);
+        }
+    }
+
+    dir_config->stars_ignore = ignore_stars;
+    return NULL;
+}
+
+/*
+ * Set the log file name for this module.
+ */
+
+static const char *add_xhtml_log(cmd_parms *cmd, void *dummy, const char *logfile)
+{
+    xhtml_neg_state *xns;
+
+    xns = ap_get_module_config (cmd->server->module_config,
+                                &xhtml_neg_module);
+
+    xns->fname = apr_pstrdup( cmd->pool, logfile );
+    xns->log_fd = NULL;
+
+    return NULL;
+}
+
+/*
+ * Create a default XHTML negotiation module configuration record.
+ */
+
+static void *make_xhtml_neg_state (apr_pool_t *p, server_rec *s)
+{
+    xhtml_neg_state *xns =
+      (xhtml_neg_state *)apr_palloc (p, sizeof (xhtml_neg_state));
+
+    xns->fname = NULL;
+    xns->log_fd = NULL;
+    xns->cache_negotiated = CACHE_DONTCARE;
+
+    return (void *)xns;
+}
+
+/*
+ * Create a default directory configuration module.
+ */
+
+static void *create_xhtml_dir_config(apr_pool_t *p, char *dummy)
+{
+    xhtml_dir_config *new =
+        (xhtml_dir_config *) apr_pcalloc(p, sizeof(xhtml_dir_config));
+    new->active = ACTIVE_DONTCARE;
+    new->extensions = apr_array_make(p, 5, sizeof(extension_rec));
+    new->stars_ignore = -1;
+
+    return (void *)new;
+}
+
+/*
+ * Merge configuration info from different directories.
+ */
+
+static void *merge_xhtml_dir_configs(apr_pool_t *p, void *basev, void *addv)
+{
+
+    xhtml_dir_config *new = (xhtml_dir_config *) apr_pcalloc(p,
+                                                 sizeof(xhtml_dir_config));
+    xhtml_dir_config *base = (xhtml_dir_config *) basev;
+    xhtml_dir_config *add = (xhtml_dir_config *) addv;
+    extension_rec *item, *list;
+    int i;
+
+    if (add->active == ACTIVE_DONTCARE) {
+        new->active = base->active;
+    } else {
+        new->active = add->active;
+    };
+
+    new->extensions = apr_array_copy(p, add->extensions);
+
+    if( add->stars_ignore >= 0 ) {
+        new->stars_ignore = add->stars_ignore;
+    } else {
+        new->stars_ignore = base->stars_ignore;
+    }
+
+    /** Merge new file extensions into new array */
+    list = (extension_rec*)base->extensions->elts;
+    for (i = 0; i < base->extensions->nelts; ++i) {
+        item = &list[i];
+        if( find_extension( new->extensions, item->extension ) == NULL ) {
+            extension_rec *new_item;
+            new_item = (extension_rec *) apr_array_push(new->extensions);
+            new_item->extension = item->extension;
+            new_item->content_types = apr_array_copy(p, item->content_types);
+        }
+    }
+
+    return new;
+}
+
+/*
+ * Initialize the log file, if one is specified.
+ */
+
+static int init_xhtml_log (apr_pool_t *pconf, apr_pool_t *plog,
+                          apr_pool_t *ptemp, server_rec *s)
+{
+    apr_file_t *fd;
+    char *fname;
+
+    xhtml_neg_state *xns = ap_get_module_config (s->module_config,
+                           &xhtml_neg_module);
+
+    if (xns->log_fd != NULL) {
+        return OK;
+    }
+
+    /* Don't open a log file if there's no filename. */
+    if( mod_xhtml_strempty( xns->fname )) {
+        return OK;
+    }
+
+    fname = ap_server_root_relative(pconf, xns->fname);
+    fd = NULL;
+
+    if( apr_file_open(&fd, fname, xfer_flags, xfer_mode, pconf) != APR_SUCCESS) {
+        ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
+                     "could not open log file %s.", fname);
+        exit(1);
+    }
+
+    xns->log_fd = fd;
+    return OK;
+}
+
+/* Apache module declaration. */
+
+static void xhtml_register_hooks(apr_pool_t *p)
+{
+    ap_hook_post_config(init_xhtml_log, NULL, NULL, APR_HOOK_MIDDLE);
+    ap_hook_fixups(xhtml_negotiate, NULL, NULL, APR_HOOK_MIDDLE);
+}
+
+command_rec config_xhtml_cmds[] = {
+    AP_INIT_FLAG("XhtmlNegActive", set_xhtml_active, NULL, OR_INDEXES,
+                 "Is this module enabled? Defaults to no"),
+    AP_INIT_TAKE1("XhtmlNegLog", add_xhtml_log, NULL, RSRC_CONF,
+                  "A file name for an output log file"),
+    AP_INIT_ITERATE2("XhtmlNegTypes", add_xhtml_type, NULL, OR_INDEXES,
+                  "A file extension followed by one or more matching "
+                  "content-type strings"),
+    AP_INIT_TAKE1("XhtmlNegStarsIgnore", add_xhtml_ignore, NULL, OR_INDEXES,
+                  "The number of stars in an Accept header which should be "
+                  "ignored if we match them"),
+    AP_INIT_FLAG("XhtmlNegCache", set_xhtml_cache_negotiated, NULL, RSRC_CONF,
+                 "Should negotiated HTTP 1.0 requests be cacheable? "
+                 "Defaults to no"),
+    { NULL }
+};
+
+module AP_MODULE_DECLARE_DATA xhtml_neg_module =
+{
+    STANDARD20_MODULE_STUFF,
+    create_xhtml_dir_config,    /* dir config creater */
+    merge_xhtml_dir_configs,    /* dir config merger */
+    make_xhtml_neg_state,       /* server config */
+    NULL,                       /* merge server configs */
+    config_xhtml_cmds,          /* command table */
+    xhtml_register_hooks,       /* set up other request processing hooks */
+};
+

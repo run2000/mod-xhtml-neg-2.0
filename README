@@ -1,0 +1,37 @@
+=============================================================
+mod_xhtml_neg: an XHTML content negotiation module for Apache
+=============================================================
+
+This module provides content negotiation facilities for XHTML documents
+that conform to Appendix C compatibility requirements of the XHTML 1.0
+specification.
+
+This allows compatible browsers to view XHTML content as XML-compliant
+documents, and older or less compatible clients to view XHTML content
+as text/html documents.
+
+The module provides server-side content negotiation based on the request's
+Accept and Accept-Charset HTTP headers, respects default character set
+provisions as defined in RFC 2616 and RFC 3023, respects quality values
+in both the request and as server preferences, and will negotiate based
+on the optional "profile" parameter set out in RFC 3236.
+
+For more information, see the home page at:
+
+http://mod-xhtml-neg.sourceforge.net/
+
+For details of XHTML, please see the W3C recommendation at:
+
+http://www.w3.org/TR/xhtml1/
+
+The corresponding technical note concerning media-types for XHTML can be
+found at:
+
+http://www.w3.org/TR/2002/NOTE-xhtml-media-types-20020801/
+
+This module is supplied under the Apache 1.1 license. Please see the
+LICENSE file for more details.
+
+For enquiries, please contact me: run2000 at users.sourceforge.net
+
+Nicholas Cull.
