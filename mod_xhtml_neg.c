@@ -622,6 +622,10 @@ static char *reconstruct_content_type( apr_pool_t *p, accept_rec *content_rec )
  *
  * The hash function is a hash in the public domain by By Bob Jenkins. See
  * lookupa.c or http://burtleburtle.net/bob/hash/doobs.html for details.
+ * Note that since we're only using this algorithm for Etag uniqueness rather
+ * than for a hashtable lookup, DoS attacks such as those described in
+ * http://www.cs.rice.edu/~scrosby/hash/ are not an issue here, especially
+ * since our hash keys come from data in either httpd.conf or .htaccess files.
  *
  * @param p a memory pool from which we can allocate temporary memory for this
  * request
@@ -638,7 +642,7 @@ static void make_etag_hashcode( apr_pool_t *p, accept_rec *rec )
     int len, i;
 
     data = apr_pstrcat( p, rec->name, ";", rec->charset, NULL );
-    len = mod_xhtml_strlen( data );
+    len = mod_xhtml_strlen( data ) & 0xffffffff;
     hash = lookup( data, len, 0 );
 
     rec->hashcode = apr_psprintf(p, "\"%08lx\"", (unsigned long) hash);
