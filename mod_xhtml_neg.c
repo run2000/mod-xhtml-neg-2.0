@@ -1435,9 +1435,8 @@ int xhtml_negotiate(request_rec *r)
         if( xns->cache != caching_on ) {
             r->no_cache = 1;
         }
-    } else {
-        set_vary_header(r);
     }
+    set_vary_header(r);
 
     return DECLINED;
 }
