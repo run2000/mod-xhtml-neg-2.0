@@ -622,7 +622,8 @@ static char *reconstruct_content_type( apr_pool_t *p, accept_rec *content_rec )
  *
  * The hash function is a hash in the public domain by By Bob Jenkins. See
  * lookupa.c or http://burtleburtle.net/bob/hash/doobs.html for details.
- * Note that since we're only using this algorithm for Etag uniqueness rather
+ *
+ * @note Since we're only using this algorithm for Etag uniqueness rather
  * than for a hashtable lookup, DoS attacks such as those described in
  * http://www.cs.rice.edu/~scrosby/hash/ are not an issue here, especially
  * since our hash keys come from data in either httpd.conf or .htaccess files.
@@ -651,8 +652,10 @@ static void make_etag_hashcode( apr_pool_t *p, accept_rec *rec )
 /**
  * Make an accept_rec with an explicit charset. If the record already
  * contains a charset parameter, it is returned as-is. Otherwise, the
- * parameter default_charset is used. Note that default_charset can be
- * NULL, in which case charset will be set to the empty string.
+ * parameter default_charset is used.
+ *
+ * @note default_charset can be NULL, in which case charset will be set to
+ * the empty string.
  *
  * @param p a memory pool from which we can allocate temporary memory for this
  * request
@@ -1284,7 +1287,7 @@ static void set_vary_header(request_rec *r)
  * The main routine for the content-negotiation phase of this module goes
  * here. This is mainly setup, control flow and logging going on here.
  *
- * Note that due to the way we hook into the Apache handler system means
+ * @note Due to the way we hook into the Apache handler system means
  * we always return DECLINED, even though handling was a success.
  * We do this so that the default handler will always run, and so that
  * ETag is handled correctly for both 200 OK and 304 Not Modified cases.
