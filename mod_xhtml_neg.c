@@ -57,7 +57,7 @@
  */
 
 /**
- * @file
+ * @mainpage XHTML Negotiation Module
  * mod_xhtml_neg -- a module to negotiate an appropriate content-type for
  * XHTML content. Clients that request application/xhtml+xml will be returned
  * it, other clients will receive text/html for backward compatibility.
@@ -77,12 +77,12 @@
  * @author Nicholas Cull <run2000@users.sourceforge.net>
  * @date 1 March 2004
  *
- * @history:
- * 0.5 Basic handling of Accept header
- * 0.6 Added charset handling
- * 0.7 Added profile handling, fixed up default charset for text/xml
- * 0.8 First public release.
- * 0.9 ETag handled correctly for different content types.
+ * @history
+ * 0.5 Basic handling of Accept header \n
+ * 0.6 Added charset handling \n
+ * 0.7 Added profile handling, fixed up default charset for text/xml \n
+ * 0.8 First public release. \n
+ * 0.9 ETag handled correctly for different content types. \n
  *
  * @directive
  * @c XhtmlNegActive Is this module enabled? Defaults to no. \n
@@ -93,6 +93,11 @@
  *                        be ignored if we match them \n
  * @c XhtmlNegCache Should negotiated HTTP 1.0 requests be cacheable?
  *                  Defaults to no \n
+ */
+
+/**
+ * @file
+ * The main source file for the mod_xhtml_neg module.
  */
 
 #include "apr.h"
