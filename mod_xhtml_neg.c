@@ -111,13 +111,8 @@
 #include "http_core.h"
 #include "http_log.h"
 
-static int xfer_flags = (O_WRONLY | O_APPEND | O_CREAT);
-#if defined(OS2) || defined(WIN32) || defined(NETWARE)
-/* OS/2 dosen't support users and groups */
-static mode_t xfer_mode = (S_IREAD | S_IWRITE);
-#else
-static mode_t xfer_mode = (S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
-#endif
+static int xfer_flags = (APR_WRITE | APR_APPEND | APR_CREATE);
+static apr_fileperms_t xfer_perms = APR_OS_DEFAULT;
 
 /* #define MOD_XHTML_NEG_DEBUG 1 */
 #define DEFAULT_CHARSET_NAME "iso-8859-1"
@@ -141,7 +136,7 @@ typedef struct {
 
 typedef struct {
     int active;                 /* Is the module active for this directory? */
-    apr_array_header_t *extensions;   /* An array of extension_rec records */
+    apr_array_header_t *extensions; /* An array of extension_rec records */
     int stars_ignore;           /* How many content-type stars before
                                    we ignore */
 } xhtml_dir_config;
@@ -166,7 +161,7 @@ typedef struct {
  */
 
 typedef struct {
-    char *extension;             /* Filename extension */
+    char *extension;                   /* Filename extension */
     apr_array_header_t *content_types; /* Array of content accept headers */
 } extension_rec;
 
@@ -1207,7 +1202,7 @@ int xhtml_negotiate(request_rec *r)
 static const char *set_xhtml_active(cmd_parms *cmd,
                                     void *in_dir_config, int arg)
 {
-    xhtml_dir_config *dir_config = (xhtml_dir_config *)dir_config;
+    xhtml_dir_config *dir_config = in_dir_config;
 
     /* If we're here at all it's because someone explicitly
      * set the active flag
@@ -1249,7 +1244,7 @@ static const char *add_xhtml_type(cmd_parms *cmd, void *in_dir_config,
 {
     extension_rec *rec;
     accept_rec *new;
-    xhtml_dir_config *dir_config = (xhtml_dir_config *)in_dir_config;
+    xhtml_dir_config *dir_config = in_dir_config;
     char *content_type = apr_pstrdup( cmd->pool, type );
 
 /* Probably don't want this bit... */
@@ -1338,6 +1333,7 @@ static void *make_xhtml_neg_state (apr_pool_t *p, server_rec *s)
 
 static void *create_xhtml_dir_config(apr_pool_t *p, char *dummy)
 {
+
     xhtml_dir_config *new =
         (xhtml_dir_config *) apr_pcalloc(p, sizeof(xhtml_dir_config));
     new->active = ACTIVE_DONTCARE;
@@ -1415,7 +1411,7 @@ static int init_xhtml_log (apr_pool_t *pconf, apr_pool_t *plog,
     fname = ap_server_root_relative(pconf, xns->fname);
     fd = NULL;
 
-    if( apr_file_open(&fd, fname, xfer_flags, xfer_mode, pconf) != APR_SUCCESS) {
+    if( apr_file_open(&fd, fname, xfer_flags, xfer_perms, pconf) != APR_SUCCESS) {
         ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
                      "could not open log file %s.", fname);
         exit(1);
