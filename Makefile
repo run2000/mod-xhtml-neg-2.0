@@ -6,7 +6,7 @@ build:
 	$(APXS) -i -a -c mod_xhtml_neg.c
 
 clean:
-	$(RM) -rf *.o
+	$(RM) -rf *.o *.la *.slo
 
 distclean: clean
 	$(RM) -f mod_xhtml_neg.so

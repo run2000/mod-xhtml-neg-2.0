@@ -76,7 +76,7 @@
  *
  * @author Nicholas Cull <run2000@users.sourceforge.net>
  * @date 1 March 2004
- * @version 0.91
+ * @version 0.92
  *
  * @history
  * 0.5 Basic handling of Accept header \n
@@ -84,11 +84,7 @@
  * 0.7 Added profile handling, fixed up default charset for text/xml \n
  * 0.8 First public release. \n
  * 0.9 ETag handled correctly for different content types. \n
- *
- * @todo
- * Pick up the AddDefaultCharset directive from the Apache core and use that
- * where appropriate instead of defaulting to ISO-8859-1. If this is not set,
- * then we fallback on existing methods.
+ * 0.92 Pick up the AddDefaultCharset directive from the Apache core \n
  *
  * @directive
  * @c XhtmlNegActive Is this module enabled? Defaults to no. \n
@@ -119,6 +115,10 @@
 #include "http_config.h"
 #include "http_request.h"
 #include "http_protocol.h"
+
+/* This is naughty */
+#define CORE_PRIVATE
+
 #include "http_core.h"
 #include "http_log.h"
 
@@ -452,6 +452,27 @@ static int mod_xhtml_strendswith( const char *reference, const char *suffix,
 }
 
 /**
+ * This naughty function goes digging into the Apache http_core module
+ * to find the default character set.
+ *
+ * @todo Is there a cleaner way to find the default charset information?
+ */
+
+static const char *get_default_charset( request_rec *r )
+{
+    core_dir_config *conf;
+
+    conf = (core_dir_config *)
+        ap_get_module_config(r->per_dir_config, &core_module);
+
+    if( conf->add_default_charset == ADD_DEFAULT_CHARSET_ON ) {
+        return conf->add_default_charset_name;
+    }
+
+    return NULL;
+}
+
+/**
  * Given an array of extension_rec records, find one with the given file
  * extension. If a match is found, return the extension_rec, otherwise
  * return NULL.
@@ -563,6 +584,34 @@ static void make_etag_hashcode( apr_pool_t *p, accept_rec *rec )
 
     rec->hashcode = apr_psprintf(p, "\"%02x-%08lx\"",
                                len, (unsigned long) hash);
+}
+
+/**
+ * Make an accept_rec with an explicit charset. If the record already
+ * contains a charset parameter, it is returned as-is. Otherwise, the
+ * parameter default_charset is used. Note that default_charset can be
+ * NULL, in which case charset will be set to the empty string.
+ */
+
+static accept_rec *make_default_accept( apr_pool_t *p, accept_rec *rec,
+                                        const char *default_charset )
+{
+     accept_rec *newrec;
+
+     if( ! mod_xhtml_strempty( rec->charset )) {
+         return rec;
+     }
+
+     newrec = (accept_rec *) apr_palloc(p, sizeof (accept_rec));
+     newrec->name = rec->name;
+     newrec->q_value = rec->q_value;
+     newrec->charset = ( default_charset ?
+                         apr_pstrdup( p, default_charset ) : "" );
+     newrec->profile = rec->profile;
+     newrec->stars = rec->stars;
+     make_etag_hashcode( p, newrec );
+
+     return newrec;
 }
 
 /**
@@ -823,7 +872,7 @@ static apr_array_header_t *do_accept_charset_line(apr_pool_t *p,
  */
 
 static float charsets_match( apr_array_header_t *accept_charsets,
-                             char *content_charset )
+                             const char *content_charset )
 {
     accept_rec *list, *item;
     int i;
@@ -868,10 +917,11 @@ static float charsets_match( apr_array_header_t *accept_charsets,
 
 static float types_match( accept_rec *content_type,
                         accept_rec *content_accept,
-                        apr_array_header_t *accept_charsets )
+                        apr_array_header_t *accept_charsets,
+                        const char *default_charset )
 {
     int offset = 0;
-    char *content_charset;
+    const char *content_charset;
     char *accept_profile, *content_profile;
     float charset_q, accept_q, server_q;
 
@@ -936,8 +986,7 @@ static float types_match( accept_rec *content_type,
      * was specified in the content-type, set it to "iso-8859-1" or
      * "US-ASCII".
      */
-    content_charset = content_type->charset;
-    if( mod_xhtml_strempty( content_charset )) {
+    if( mod_xhtml_strempty( content_type->charset )) {
         /* Sigh... RFC 3023 comes into play here. For most content-types
          * RFC 2616 specifies the default character set should be
          * ISO-8859-1 unless specifically overridden by the charset parameter.
@@ -946,11 +995,16 @@ static float types_match( accept_rec *content_type,
          * say US-ASCII must be assumed, and explicitly overrides RFC 2616.
          * See also example 8.5 of RFC 3023.
          */
-        if( mod_xhtml_strnicmp( content_type->name, "text/xml", 8 ) == 0 ) {
+        if( ! mod_xhtml_strempty( default_charset )) {
+            content_charset = default_charset;
+        } else if( mod_xhtml_strnicmp( content_type->name, "text/xml", 8 )
+                      == 0 ) {
             content_charset = DEFAULT_TEXT_XML_CHARSET;
         } else {
             content_charset = DEFAULT_CHARSET_NAME;
         }
+    } else {
+        content_charset = content_type->charset;
     }
 
     if( mod_xhtml_strempty( content_accept->charset )) {
@@ -981,7 +1035,8 @@ static float types_match( accept_rec *content_type,
 static accept_rec *best_match(apr_array_header_t *accept_type,
                  apr_array_header_t *content_type,
                  apr_array_header_t *accept_charset,
-                 int stars_to_match, xhtml_neg_state *xns)
+                 const char *default_charset, int stars_to_match,
+                 xhtml_neg_state *xns, apr_pool_t *p)
 {
     float best_q = 0.0f;
     int best_stars = 10;
@@ -1029,7 +1084,8 @@ static accept_rec *best_match(apr_array_header_t *accept_type,
         for (j = 0; j < accept_type->nelts; ++j) {
             curr_accept = &list_accept[j];
             curr_stars = curr_accept->stars;
-            curr_q = types_match( curr_content, curr_accept, accept_charset );
+            curr_q = types_match( curr_content, curr_accept, accept_charset,
+                                  default_charset );
 
 #ifdef MOD_XHTML_NEG_DEBUG
 
@@ -1060,8 +1116,8 @@ static accept_rec *best_match(apr_array_header_t *accept_type,
         best_type = NULL;
     }
 
-    /* Return the reconstructed content-type header. */
-    return best_type;
+    /* Return the reconstructed content-type record. */
+    return make_default_accept( p, best_type, default_charset );
 }
 
 /**
@@ -1106,7 +1162,7 @@ int xhtml_negotiate(request_rec *r)
 {
     apr_array_header_t *extensions, *accept_types,
                        *accept_charsets, *content_types;
-    const char *content_accept, *accept_charset;
+    const char *content_accept, *accept_charset, *default_charset;
     char *filename, *extension, *logmessage;
     apr_size_t logsize;
     xhtml_dir_config *conf;
@@ -1170,6 +1226,7 @@ int xhtml_negotiate(request_rec *r)
     /* Look up "accept" encoding header. */
     content_accept = apr_table_get(hdrs, "Accept");
     accept_charset = apr_table_get(hdrs, "Accept-Charset");
+    default_charset = get_default_charset( r );
 
     /* More logging... */
     if( xns->log_fd != NULL ) {
@@ -1178,6 +1235,8 @@ int xhtml_negotiate(request_rec *r)
                 (content_accept ? content_accept : ""), "\n",
                 "Accept charset is: ",
                 (accept_charset ? accept_charset : ""), "\n",
+                "Default charset is: ",
+                (default_charset ? default_charset : ""), "\n",
                 NULL);
 
         logsize = mod_xhtml_strlen( logmessage );
@@ -1190,8 +1249,8 @@ int xhtml_negotiate(request_rec *r)
 
     /* Find accept_rec of best result, if any. */
     result_rec = best_match( accept_types, content_types,
-                             accept_charsets, conf->stars_ignore,
-                             xns );
+                             accept_charsets, default_charset,
+                             conf->stars_ignore, xns, r->pool );
 
     if( result_rec != NULL ) {
         /* Construct a new ETag suffix, and make sure it gets
