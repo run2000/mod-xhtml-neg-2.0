@@ -114,12 +114,12 @@
 #include "httpd.h"
 #include "http_config.h"
 #include "http_request.h"
-#include "http_protocol.h"
 
 /* This is naughty */
 #define CORE_PRIVATE
 
 #include "http_core.h"
+#include "http_protocol.h"
 #include "http_log.h"
 
 /** Read/write flags used when opening the log file. */
@@ -1150,7 +1150,9 @@ static void set_vary_header(request_rec *r)
 }
 
 /**
- * The actual content-negotiation phase of this module goes here.
+ * The main routine for the content-negotiation phase of this module
+ * goes here. This is mainly setup, control flow and logging going on
+ * here.
  *
  * Note that due to the way we hook into the Apache handler system means
  * we always return DECLINED, even though handling was a success.
