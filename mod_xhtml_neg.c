@@ -76,7 +76,7 @@
  *
  * @author Nicholas Cull <run2000@users.sourceforge.net>
  * @date 1 March 2004
- * @version 0.92
+ * @version 0.93
  *
  * @history
  * 0.5 Basic handling of Accept header \n
@@ -85,6 +85,7 @@
  * 0.8 First public release. \n
  * 0.9 ETag handled correctly for different content types. \n
  * 0.92 Pick up the AddDefaultCharset directive from the Apache core \n
+ * 0.93 Use a better hash function for ETag uniqueness \n
  *
  * @directive
  * @c XhtmlNegActive Is this module enabled? Defaults to no. \n
@@ -125,6 +126,7 @@
 #include "http_core.h"
 #include "http_protocol.h"
 #include "http_log.h"
+#include "lookupa.h"
 
 /** Read/write flags used when opening the log file. */
 static int xfer_flags = (APR_WRITE | APR_APPEND | APR_CREATE);
@@ -612,12 +614,14 @@ static char *reconstruct_content_type( apr_pool_t *p, accept_rec *content_rec )
 /**
  * Make a simple hash code for the given accept_rec structure. This allows
  * us to generate unique Etags for accepted content-types. The Etag
- * consists of two simple values, the length of the interesting data,
- * and a simple hash of each character. These are then represented as
- * two hyphen separated, zero padded hexadecimal numbers.
+ * consists of a hash of each character. This is then represented as a
+ * zero padded hexadecimal number.
  *
  * The data that we use to generate the hash is the content-type and charset,
  * concatenated as one long string.
+ *
+ * The hash function is a hash in the public domain by By Bob Jenkins. See
+ * lookupa.c or http://burtleburtle.net/bob/hash/doobs.html for details.
  *
  * @param p a memory pool from which we can allocate temporary memory for this
  * request
@@ -633,19 +637,11 @@ static void make_etag_hashcode( apr_pool_t *p, accept_rec *rec )
     unsigned long hash;
     int len, i;
 
-    data = apr_pstrcat( p, rec->name, rec->charset, NULL );
+    data = apr_pstrcat( p, rec->name, ";", rec->charset, NULL );
     len = mod_xhtml_strlen( data );
-    hash = 7;
+    hash = lookup( data, len, 0 );
 
-    /* Note that we use a multiplier of 128 rather than 256 since HTTP
-     * headers are only guaranteed 7-bit US-ASCII safe.
-     */
-    for( i = 0; i < len; i++ ) {
-        hash = hash * 128 + data[ i ];
-    }
-
-    rec->hashcode = apr_psprintf(p, "\"%02x-%08lx\"",
-                               len, (unsigned long) hash);
+    rec->hashcode = apr_psprintf(p, "\"%08lx\"", (unsigned long) hash);
 }
 
 /**
