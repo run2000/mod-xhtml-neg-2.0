@@ -175,7 +175,6 @@ module AP_MODULE_DECLARE_DATA xhtml_neg_module;
  * log file that we want to write to, the open file descriptor, and the
  * caching state for HTTP 1.0 requests.
  */
-
 typedef struct {
     char *fname;          /**< Name of the log file we write to, if any */
     apr_file_t *log_fd;   /**< File descriptor of the log file */
@@ -189,7 +188,6 @@ typedef struct {
  * active for this directory, and the types of wildcard Accept tokens that
  * we should ignore.
  */
-
 typedef struct {
     xhtml_neg_active active;  /**< Is the module active for this directory? */
     apr_array_header_t *extensions; /**< An array of extension_rec records */
@@ -199,9 +197,8 @@ typedef struct {
 
 /**
  * Record of available info on a media type specified by the client.
- * We also use them for encodings and profiles.
+ * We also use it for encoding and profile information.
  */
-
 typedef struct {
     char *name;             /**< The name, normalised to lowercase */
     float q_value;          /**< Quality value, from 0 to 1. */
@@ -215,7 +212,6 @@ typedef struct {
  * Record the maps a file extension to zero or more content-types. The content
  * types themselves are stored as an array of accept_rec records.
  */
-
 typedef struct {
     char *extension;                   /**< Filename extension */
     apr_array_header_t *content_types; /**< Array of content accept tokens */
