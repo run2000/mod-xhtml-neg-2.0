@@ -1,40 +1,44 @@
-/*
---------------------------------------------------------------------
+/** @file
+
 lookupa.c, by Bob Jenkins, December 1996.  Same as lookup2.c
 Use this code however you wish.  Public Domain.  No warranty.
 Source is http://burtleburtle.net/bob/c/lookupa.c
---------------------------------------------------------------------
+
 */
 
 #ifndef LOOKUPA
 #include "lookupa.h"
 #endif
 
-/*
---------------------------------------------------------------------
-mix -- mix 3 32-bit values reversibly.
+/**
+
+  @brief mix -- mix 3 32-bit values reversibly.
+
 For every delta with one or two bit set, and the deltas of all three
-  high bits or all three low bits, whether the original value of a,b,c
-  is almost all zero or is uniformly distributed,
-* If mix() is run forward or backward, at least 32 bits in a,b,c
+high bits or all three low bits, whether the original value of a,b,c
+is almost all zero or is uniformly distributed,
+- If mix() is run forward or backward, at least 32 bits in a,b,c
   have at least 1/4 probability of changing.
-* If mix() is run forward, every bit of c will change between 1/3 and
+- If mix() is run forward, every bit of c will change between 1/3 and
   2/3 of the time.  (Well, 22/100 and 78/100 for some 2-bit deltas.)
-mix() was built out of 36 single-cycle latency instructions in a 
-  structure that could supported 2x parallelism, like so:
-      a -= b; 
-      a -= c; x = (c>>13);
-      b -= c; a ^= x;
-      b -= a; x = (a<<8);
-      c -= a; b ^= x;
-      c -= b; x = (b>>13);
-      ...
-  Unfortunately, superscalar Pentiums and Sparcs can't take advantage 
-  of that parallelism.  They've also turned some of those single-cycle
-  latency instructions into multi-cycle latency instructions.  Still,
-  this is the fastest good hash I could find.  There were about 2^^68
-  to choose from.  I only looked at a billion or so.
---------------------------------------------------------------------
+
+mix() was built out of 36 single-cycle latency instructions in a
+structure that could supported 2x parallelism, like so:
+@verbatim
+    a -= b;
+    a -= c; x = (c>>13);
+    b -= c; a ^= x;
+    b -= a; x = (a<<8);
+    c -= a; b ^= x;
+    c -= b; x = (b>>13);
+    ...
+@endverbatim
+Unfortunately, superscalar Pentiums and Sparcs can't take advantage
+of that parallelism.  They've also turned some of those single-cycle
+latency instructions into multi-cycle latency instructions.  Still,
+this is the fastest good hash I could find.  There were about 2^^68
+to choose from.  I only looked at a billion or so.
+
 */
 #define mix(a,b,c) \
 { \
@@ -49,12 +53,14 @@ mix() was built out of 36 single-cycle latency instructions in a
   c -= a; c -= b; c ^= (b>>15); \
 }
 
-/*
---------------------------------------------------------------------
-lookup() -- hash a variable-length key into a 32-bit value
-  k     : the key (the unaligned variable-length array of bytes)
-  len   : the length of the key, counting by bytes
-  level : can be any 4-byte value
+/**
+
+  @brief lookup() -- hash a variable-length key into a 32-bit value
+
+  @param k     the key (the unaligned variable-length array of bytes)
+  @param len   the length of the key, counting by bytes
+  @param level can be any 4-byte value
+
 Returns a 32-bit value.  Every bit of the key affects every bit of
 the return value.  Every 1-bit and 2-bit delta achieves avalanche.
 About 6len+35 instructions.
@@ -62,11 +68,15 @@ About 6len+35 instructions.
 The best hash table sizes are powers of 2.  There is no need to do
 mod a prime (mod is sooo slow!).  If you need less than 32 bits,
 use a bitmask.  For example, if you need only 10 bits, do
+@verbatim
   h = (h & hashmask(10));
+@endverbatim
 In which case, the hash table should have hashsize(10) elements.
 
 If you are hashing n strings (ub1 **)k, do it like this:
+@verbatim
   for (i=0, h=0; i<n; ++i) h = lookup( k[i], len[i], h);
+@endverbatim
 
 By Bob Jenkins, 1996.  bob_jenkins@burtleburtle.net.  You may use this
 code any way you wish, private, educational, or commercial.
@@ -74,7 +84,7 @@ code any way you wish, private, educational, or commercial.
 See http://burtleburtle.net/bob/hash/evahash.html
 Use for hash table lookup, or anything where one collision in 2^32 is
 acceptable.  Do NOT use for cryptographic purposes.
---------------------------------------------------------------------
+
 */
 
 ub4 lookup( register ub1 *k, register ub4 length, register ub4 level )
@@ -120,13 +130,14 @@ ub4 lookup( register ub1 *k, register ub4 length, register ub4 level )
 }
 
 
-/*
---------------------------------------------------------------------
-mixc -- mixc 8 4-bit values as quickly and thoroughly as possible.
-Repeating mix() three times achieves avalanche.
+/**
+
+  @brief mixc -- mixc 8 4-bit values as quickly and thoroughly as possible.
+
+Repeating mix() three times achieves avalanche. \n
 Repeating mix() four times eliminates all funnels and all
   characteristics stronger than 2^{-11}.
---------------------------------------------------------------------
+
 */
 #define mixc(a,b,c,d,e,f,g,h) \
 { \
@@ -140,18 +151,21 @@ Repeating mix() four times eliminates all funnels and all
    h^=a>>9;  c+=h; a+=b; \
 }
 
-/*
---------------------------------------------------------------------
-checksum() -- hash a variable-length key into a 256-bit value
-  k     : the key (the unaligned variable-length array of bytes)
-  len   : the length of the key, counting by bytes
-  state : an array of CHECKSTATE 4-byte values (256 bits)
+/**
+
+  @brief checksum() -- hash a variable-length key into a 256-bit value
+  @param k     the key (the unaligned variable-length array of bytes)
+  @param len   the length of the key, counting by bytes
+  @param state an array of CHECKSTATE 4-byte values (256 bits)
+
 The state is the checksum.  Every bit of the key affects every bit of
 the state.  There are no funnels.  About 112+6.875len instructions.
 
 If you are hashing n strings (ub1 **)k, do it like this:
+@verbatim
   for (i=0; i<8; ++i) state[i] = 0x9e3779b9;
   for (i=0, h=0; i<n; ++i) checksum( k[i], len[i], state);
+@endverbatim
 
 (c) Bob Jenkins, 1996.  bob_jenkins@burtleburtle.net.  You may use this
 code any way you wish, private, educational, or commercial, as long
@@ -160,7 +174,7 @@ as this whole comment accompanies it.
 See http://burtleburtle.net/bob/hash/evahash.html
 Use to detect changes between revisions of documents, assuming nobody
 is trying to cause collisions.  Do NOT use for cryptography.
---------------------------------------------------------------------
+
 */
 void checksum( register ub1 *k, register ub4 len, register ub4 *state )
 {
