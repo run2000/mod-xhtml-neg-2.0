@@ -76,7 +76,7 @@
  *
  * @author Nicholas Cull <run2000@users.sourceforge.net>
  * @date 1 March 2004
- * @version 0.95
+ * @version 1.0 pre 1
  *
  * @history
  * 0.5 Basic handling of Accept header \n
