@@ -501,8 +501,8 @@ static int mod_xhtml_strendswith( const char *reference, const char *suffix,
  */
 
 /**
- * Parse quality value. atof(3) is not well-usable here, because it depends
- * on the locale (argh).
+ * Parse quality value. atof(3) is not globally usable here, because it
+ * depends on the locale (argh).
  *
  * However, RFC 2616 states: \n
  * 3.9 Quality Values
@@ -531,8 +531,8 @@ static float mod_xhtml_atoq(const char *string)
         ++string;
     }
 
-    /* Be tolerant and accept qvalues without leading zero
-     * (also for backwards compat, where atof() was in use)
+    /* Be tolerant and accept q-values without leading zero
+     * (also for backwards compatibility, where atof() was in use)
      * This also handles the 1.0 case.
      */
     if (*string != '.' && *string++ != '0') {
