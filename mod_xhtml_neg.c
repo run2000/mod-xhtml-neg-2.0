@@ -642,8 +642,8 @@ static void make_etag_hashcode( apr_pool_t *p, accept_rec *rec )
     int len, i;
 
     data = apr_pstrcat( p, rec->name, ";", rec->charset, NULL );
-    len = mod_xhtml_strlen( data ) & 0xffffffff;
-    hash = lookup( data, len, 0 );
+    len = mod_xhtml_strlen( data );
+    hash = lookup( data, len, 0 ) & 0xffffffff;
 
     rec->hashcode = apr_psprintf(p, "\"%08lx\"", (unsigned long) hash);
 }
