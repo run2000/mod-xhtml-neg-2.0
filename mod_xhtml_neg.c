@@ -76,7 +76,7 @@
  *
  * @author Nicholas Cull <run2000@users.sourceforge.net>
  * @date 1 March 2004
- * @version 0.93
+ * @version 0.94
  *
  * @history
  * 0.5 Basic handling of Accept header \n
@@ -86,6 +86,7 @@
  * 0.9 ETag handled correctly for different content types. \n
  * 0.92 Pick up the AddDefaultCharset directive from the Apache core \n
  * 0.93 Use a better hash function for ETag uniqueness \n
+ * 0.94 Parse q-values correctly irrespective of system locale \n
  *
  * @directive
  * @c XhtmlNegActive Is this module enabled? Defaults to no. \n
@@ -495,6 +496,73 @@ static int mod_xhtml_strendswith( const char *reference, const char *suffix,
     return 0;
 }
 
+/*
+ * Taken from a mod_negotiation fix on the Apache 2.1 branch.
+ */
+
+/**
+ * Parse quality value. atof(3) is not well-usable here, because it depends
+ * on the locale (argh).
+ *
+ * However, RFC 2616 states: \n
+ * 3.9 Quality Values
+ *
+ * [...] HTTP/1.1 applications MUST NOT generate more than three digits
+ * after the decimal point. User configuration of these values SHOULD also
+ * be limited in this fashion.
+ *
+ *     qvalue         = ( "0" [ "." 0*3DIGIT ] )
+ *                    | ( "1" [ "." 0*3("0") ] )
+ *
+ * This is quite easy. If the supplied string doesn't match the above
+ * definition (loosely), we simply return 1 (same as if there's no q-value)
+ *
+ * @param string a string containing a q-value to be parsed
+ * @return the parsed q-value, truncated to three decimal places if necessary
+ */
+
+static float mod_xhtml_atoq(const char *string)
+{
+    if (mod_xhtml_strempty(string)) {
+        return  1.0f;
+    }
+
+    while (*string && apr_isspace(*string)) {
+        ++string;
+    }
+
+    /* Be tolerant and accept qvalues without leading zero
+     * (also for backwards compat, where atof() was in use)
+     * This also handles the 1.0 case.
+     */
+    if (*string != '.' && *string++ != '0') {
+        return 1.0f;
+    }
+
+    if (*string == '.') {
+        /* Better only one division later, than dealing with fscking
+         * IEEE format 0.1 factors ...
+         */
+        int i = 0;
+
+        if (*++string >= '0' && *string <= '9') {
+            i += (*string - '0') * 100;
+
+            if (*++string >= '0' && *string <= '9') {
+                i += (*string - '0') * 10;
+
+                if (*++string > '0' && *string <= '9') {
+                    i += (*string - '0');
+                }
+            }
+        }
+
+        return (float)i / 1000.0f;
+    }
+
+    return 0.0f;
+}
+
 /**
  * This naughty function goes digging into the Apache http_core module
  * to find the default character set.
@@ -849,7 +917,7 @@ static const char *get_entry(apr_pool_t *p, accept_rec *result,
 
         if (parm[0] == 'q'
             && (parm[1] == '\0' || (parm[1] == 's' && parm[2] == '\0'))) {
-            result->q_value = (float)atof(cp);
+            result->q_value = (float)mod_xhtml_atoq(cp);
         }
         else if (mod_xhtml_strcmp(parm, "charset") == 0) {
             result->charset = cp;
