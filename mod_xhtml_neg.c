@@ -590,7 +590,8 @@ static int count_stars(const char *content_type) {
  * @param p a memory pool from which we can allocate temporary memory for this
  * request
  * @param content_rec the accept_rec that matched the content negotiation
- * @return a string that contains a correctly formatted content-type value
+ * @return a string that contains a correctly formatted content-type value,
+ * or NULL if there is no valid record
  * @todo should we send the "profile" parameter as well?
  */
 
