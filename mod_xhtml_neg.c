@@ -76,6 +76,7 @@
  *
  * @author Nicholas Cull <run2000@users.sourceforge.net>
  * @date 1 March 2004
+ * @version 0.91
  *
  * @history
  * 0.5 Basic handling of Accept header \n
@@ -83,6 +84,11 @@
  * 0.7 Added profile handling, fixed up default charset for text/xml \n
  * 0.8 First public release. \n
  * 0.9 ETag handled correctly for different content types. \n
+ *
+ * @todo
+ * Pick up the AddDefaultCharset directive from the Apache core and use that
+ * where appropriate instead of defaulting to ISO-8859-1. If this is not set,
+ * then we fallback on existing methods.
  *
  * @directive
  * @c XhtmlNegActive Is this module enabled? Defaults to no. \n
@@ -97,7 +103,8 @@
 
 /**
  * @file
- * The main source file for the mod_xhtml_neg module.
+ * The main source file for the mod_xhtml_neg module. This file implements
+ * the module for Apache 2.0.x servers.
  */
 
 #include "apr.h"
@@ -209,8 +216,6 @@ typedef struct {
     char *extension;                   /**< Filename extension */
     apr_array_header_t *content_types; /**< Array of content accept headers */
 } extension_rec;
-
-/* String utility functions start here. */
 
 /*
  * Utility functions for strings, since we can't rely on these functions being
@@ -632,7 +637,7 @@ static extension_rec *get_extension_for_filename(
     return NULL;
 }
 
- /* Following code modified from mod_negotiate.c */
+/* Following code modified from mod_negotiate.c */
 
 /**
  * Get a single mime type entry --- one media type and parameters;
@@ -730,7 +735,7 @@ static const char *get_entry(apr_pool_t *p, accept_rec *result,
  * The Accept request header is handled by do_accept_line() - it has the
  * basic structure of a list of items of the format:
  *
- *    name; q=N; charset=TEXT; profile="URL"
+ *    name; q=N; charset=TEXT; profile="URI"
  *
  * Since this header is very similar in structure to the Accept-Charset
  * request header, we can reuse the parsing in get_entry.
