@@ -89,8 +89,8 @@
  * @directive
  * @c XhtmlNegActive Is this module enabled? Defaults to no. \n
  * @c XhtmlNegLog    A file name for an output log file \n
- * @c XhtmlNegTypes A file extension followed by one or more matching
- *                  content-type strings \n
+ * @c XhtmlNegTypes  A file extension followed by one or more matching
+ *                   content-type strings \n
  * @c XhtmlNegStarsIgnore The number of stars in an Accept token which should
  *                        be ignored if we match them \n
  * @c XhtmlNegCache Should negotiated HTTP 1.0 requests be cacheable?
@@ -192,7 +192,7 @@ typedef struct {
     xhtml_neg_active active;  /**< Is the module active for this directory? */
     apr_array_header_t *extensions; /**< An array of extension_rec records */
     int stars_ignore;         /**< How many content-type stars before
-                                   we ignore */
+                                *  we ignore */
 } xhtml_dir_config;
 
 /**
@@ -702,7 +702,6 @@ static char *merge_validators(apr_pool_t *p, char *old_variant,
                                              char *new_variant)
 {
     int old_weak, new_weak;
-    char *old_variable;
 
     if (mod_xhtml_strempty(old_variant)) {
         return new_variant;
@@ -727,19 +726,17 @@ static char *merge_validators(apr_pool_t *p, char *old_variant,
     new_weak = (new_variant[0] == 'W');
 
     /* merge old and new variant_etags into a structured etag */
-
-    old_variable = apr_pstrdup( p, old_variant );
-    old_variable[strlen(old_variable) - 1] = '\0';
-    if ((new_weak) && (mod_xhtml_strlen(old_variable) > 3))
+    old_variant[mod_xhtml_strlen(old_variant) - 1] = '\0';
+    if ((new_weak) && (mod_xhtml_strlen(new_variant) > 3))
         new_variant += 3;
     else
         new_variant++;
 
     if((old_weak == 0) && (new_weak != 0)) {
-        return apr_pstrcat(p, "W/", old_variable, ";", new_variant, NULL);
+        return apr_pstrcat(p, "W/", old_variant, ";", new_variant, NULL);
     }
 
-    return apr_pstrcat(p, old_variable, ";", new_variant, NULL);
+    return apr_pstrcat(p, old_variant, ";", new_variant, NULL);
 }
 
 
@@ -774,7 +771,7 @@ static extension_rec *get_extension_for_filename(
 
 /**
  * Get a single mime type entry --- one media type and parameters;
- * enter the values we recognize into the argument accept_rec
+ * enter the values we recognize into the argument accept_rec.
  *
  * @param p a memory pool from which we can allocate temporary memory for this
  * request
@@ -869,7 +866,7 @@ static const char *get_entry(apr_pool_t *p, accept_rec *result,
 }
 
 /**
- * Deal with Accept header lines.
+ * Parse and tokenise Accept header lines.
  *
  * The Accept request header is handled by do_accept_line() - it has the
  * basic structure of a list of items of the format:
@@ -909,7 +906,7 @@ static apr_array_header_t *do_accept_line(apr_pool_t *p,
 }
 
 /**
- * Deal explicitly with Accept-Charset headers. There is an extra record
+ * Parse and tokenise Accept-Charset headers. There is an extra record
  * inserted when neither "*" nor "ISO-8859-1" are mentioned.
  *
  * @param p a memory pool from which we can allocate temporary memory for this
@@ -1284,9 +1281,8 @@ static void set_vary_header(request_rec *r)
 }
 
 /**
- * The main routine for the content-negotiation phase of this module
- * goes here. This is mainly setup, control flow and logging going on
- * here.
+ * The main routine for the content-negotiation phase of this module goes
+ * here. This is mainly setup, control flow and logging going on here.
  *
  * Note that due to the way we hook into the Apache handler system means
  * we always return DECLINED, even though handling was a success.
@@ -1321,6 +1317,15 @@ int xhtml_negotiate(request_rec *r)
                     "internal error -- no configuration: mod_xhtml_neg.c");
         return HTTP_INTERNAL_SERVER_ERROR;
     };
+
+    /* Return OK if either active isn't ON, or stars_ignore is 0. */
+    if( conf->active != active_on ) {
+        return DECLINED;
+    }
+
+    if( conf->stars_ignore == 0 ) {
+        return DECLINED;
+    }
 
     /* Only service requests for GET or HEAD methods. */
     if( r->method_number != M_GET ) {
@@ -1399,7 +1404,7 @@ int xhtml_negotiate(request_rec *r)
          */
         r->content_type = reconstruct_content_type( r->pool, result_rec );
         r->vlist_validator = merge_validators( r->pool, r->vlist_validator,
-                                  result_rec->hashcode );
+                                               result_rec->hashcode );
 
         if( xns->log_fd != NULL ) {
             logmessage = apr_pstrcat(r->pool,
@@ -1503,7 +1508,7 @@ static const char *add_xhtml_type(cmd_parms *cmd, void *in_dir_config,
     xhtml_dir_config *dir_config = in_dir_config;
     char *content_type = apr_pstrdup( cmd->pool, type );
 
-/* Probably don't want this bit... */
+/* Probably don't need this bit... */
 /*
     if (*ext == '.')
         ++ext;
@@ -1527,7 +1532,7 @@ static const char *add_xhtml_type(cmd_parms *cmd, void *in_dir_config,
 }
 
 /**
- * Note the minimun number of stars in an Accept token that should be
+ * Set the minimun number of stars in an Accept token that should be
  * ignored when performing negotiation.
  *
  * @param in_dir_config the configuration information for this directory
