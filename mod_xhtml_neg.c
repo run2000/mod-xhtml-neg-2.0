@@ -77,7 +77,7 @@
  *
  * @author Nicholas Cull <run2000@users.sourceforge.net>
  * @date 1 March 2004
- * @version 1.0 pre 1
+ * @version 1.0
  *
  * @history
  * 0.5 Basic handling of Accept header \n
@@ -89,6 +89,7 @@
  * 0.93 Use a better hash function for ETag uniqueness \n
  * 0.94 Parse q-values correctly irrespective of system locale \n
  * 1.0 pre 1 Prepare for stable release \n
+ * 1.0 First stable release \n
  *
  * @directive
  * @c XhtmlNegActive Is this module enabled? Defaults to no. \n
