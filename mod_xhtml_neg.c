@@ -628,7 +628,8 @@ static extension_rec *find_extension( apr_array_header_t *extensions,
  *
  * @param content_type the content token that we're interested in, possibly
  * NULL
- * @return the number of '*' characters in the string
+ * @return the number of '*' characters in the string, or 0 if the string is
+ * NULL
  */
 
 static int count_stars(const char *content_type) {
