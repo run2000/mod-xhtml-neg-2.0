@@ -669,7 +669,7 @@ static accept_rec *make_default_accept( apr_pool_t *p, accept_rec *rec,
 {
      accept_rec *newrec;
 
-     if( ! mod_xhtml_strempty( rec->charset )) {
+     if(( rec == NULL ) || ( ! mod_xhtml_strempty( rec->charset ))) {
          return rec;
      }
 
