@@ -1389,6 +1389,11 @@ int xhtml_negotiate(request_rec *r)
         return HTTP_INTERNAL_SERVER_ERROR;
     };
 
+    /* Only work on the main request - no subrequests. */
+    if( r->main != NULL ) {
+        return DECLINED;
+    }
+
     /* Return OK if either active isn't ON, or stars_ignore is 0. */
     if( conf->active != active_on ) {
         return DECLINED;
