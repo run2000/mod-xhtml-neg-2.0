@@ -76,8 +76,8 @@
  * The suffix is a hash of the content-type value returned to the client.
  *
  * @author Nicholas Cull <run2000@users.sourceforge.net>
- * @date 1 March 2004
- * @version 1.0
+ * @date 2 January 2008
+ * @version 1.0a
  *
  * @history
  * 0.5 Basic handling of Accept header \n
@@ -90,6 +90,7 @@
  * 0.94 Parse q-values correctly irrespective of system locale \n
  * 1.0 pre 1 Prepare for stable release \n
  * 1.0 First stable release \n
+ * 1.0a Small fix to avoid processing subrequests (Apache 2.x only) \n
  *
  * @directive
  * @c XhtmlNegActive Is this module enabled? Defaults to no. \n
@@ -105,7 +106,7 @@
 /**
  * @file
  * The main source file for the mod_xhtml_neg module. This file implements
- * the module for Apache 2.0.x servers.
+ * the module for Apache 2.x servers.
  */
 
 #include "apr.h"
