@@ -5,7 +5,7 @@ This module provides content negotiation facilities for XHTML documents
 that conform to Appendix C compatibility requirements of the XHTML 1.0
 specification.
 
-This is the release for Apache 2.0.x. For the Apache 1.3.x server,
+This is the release for Apache 2.x. For Apache 1.3.x servers,
 please download the [1.3 compatible](https://github.com/run2000/mod-xhtml-neg/)
 package.
 
@@ -19,7 +19,7 @@ provisions as defined in RFC 2616 and RFC 3023, respects quality values
 in both the request and as server preferences, and will negotiate based
 on the optional "profile" parameter set out in RFC 3236.
 
-For more information, see the home page at:
+For more information, see the documentation at:
 
 https://github.com/run2000/mod-xhtml-neg-2.0/blob/main/doc/home.md
 
